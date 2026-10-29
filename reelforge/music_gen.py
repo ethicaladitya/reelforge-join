@@ -85,9 +85,11 @@ def _acestep(prompt: str, bpm: int, seconds: float, out_dir: Path) -> Path:
             "out_dir": str(out_dir)}
     log.info("Generating music with ACE-Step (first run downloads the models)")
     try:
-        # The first run also downloads ~10 GB of models.
+        # The first run also downloads ~10 GB of models. Hugging Face's Xet transfer stalled
+        # mid-download here twice; plain HTTPS resumes and finishes.
         r = subprocess.run([str(python), str(_RUNNER), json.dumps(args)], cwd=_ACESTEP_DIR,
-                           capture_output=True, text=True, timeout=45 * 60)
+                           capture_output=True, text=True, timeout=45 * 60,
+                           env={**os.environ, "HF_HUB_DISABLE_XET": "1"})
     except subprocess.TimeoutExpired as exc:
         raise MusicGenError("ACE-Step took over 45 minutes; giving up") from exc
     lines = r.stdout.strip().splitlines()
