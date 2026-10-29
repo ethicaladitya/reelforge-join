@@ -17,7 +17,7 @@ except ImportError:
 from rich.panel import Panel
 
 from . import __version__
-from .config import load_config, load_styles
+from .config import MUSIC_ENGINES, load_config, load_styles
 from .exceptions import ReelForgeError
 from .ffmpeg_utils import require_ffmpeg
 from .logger import console, get_logger
@@ -176,12 +176,20 @@ def render(
 @main.command(name="trip")
 @click.argument("dump", type=click.Path(path_type=Path, exists=True, file_okay=False))
 @click.option("--music", "-m", type=click.Path(path_type=Path, exists=True, dir_okay=False),
-              default=None, help="Song to cut to. Without it, cuts are evenly spaced and silent.")
+              default=None, help="Song to cut to. Without it (and without --music-gen), "
+                                 "cuts are evenly spaced and silent.")
+@click.option("--music-gen", type=click.Choice(MUSIC_ENGINES), default=None,
+              help="Generate a soundtrack that fits the trip: acestep (local, free) or "
+                   "lyria (Gemini API, needs GEMINI_API_KEY).")
 @click.option("--output", "-o", type=click.Path(path_type=Path),
               default=Path("output/trip_reel.mp4"), show_default=True, help="Output video path.")
-@click.option("--length", "-l", type=float, default=None, help="Target length in seconds.")
+@click.option("--length", "-l", "lengths", type=float, multiple=True,
+              help="Target length in seconds; repeat for several reels (-l 15 -l 30 -l 60).")
 @click.option("--cut", type=float, default=None,
               help="Seconds per shot before snapping to the beat (smaller = faster edit).")
+@click.option("--title", default=None, help="Text over the opening shot (default: Claude's).")
+@click.option("--ai/--no-ai", default=None,
+              help="Let Claude rate shots and write the title, labels and caption.")
 @click.option("--style", "-s", type=click.Choice(list(load_styles())), default="travel",
               show_default=True, help="Style preset from config/styles.yaml.")
 @click.option("--fit", type=click.Choice(["pad", "crop", "blur"]), default=None,
@@ -189,14 +197,16 @@ def render(
 @click.option("--config", "-c", type=click.Path(path_type=Path), default=None,
               help="Path to a YAML config file.")
 @click.option("--verbose", "-v", is_flag=True, default=False, help="Show verbose FFmpeg output.")
-def trip(dump: Path, music: Path | None, output: Path, length: float | None, cut: float | None,
+def trip(dump: Path, music: Path | None, music_gen: str | None, output: Path,
+         lengths: tuple[float, ...], cut: float | None, title: str | None, ai: bool | None,
          style: str, fit: str | None, config: Path | None, verbose: bool) -> None:
-    """Turn a folder of trip photos and clips into a beat-synced reel.
+    """Turn a folder of trip photos and clips into beat-synced reels.
 
     \b
     Examples:
       reelforge trip ~/Pictures/goa-2026 --music music/song.mp3
-      reelforge trip ~/Pictures/goa-2026 -m song.mp3 --length 15 --cut 0.8
+      reelforge trip ~/Pictures/goa-2026 --music-gen acestep -l 15 -l 30 -l 60
+      reelforge trip ~/Pictures/goa-2026 -m song.mp3 --cut 0.8 --title "Goa, October"
     """
     from .trip import run_trip
 
@@ -206,10 +216,16 @@ def trip(dump: Path, music: Path | None, output: Path, length: float | None, cut
         cfg = load_config(config, style)
         if fit:
             cfg.output.fit = fit
-        if length:
-            cfg.trip.length = length
+        if lengths:
+            cfg.trip.lengths = list(lengths)
         if cut:
             cfg.trip.cut = cut
+        if music_gen:
+            cfg.trip.music_gen = music_gen
+        if title is not None:
+            cfg.trip.title = title
+        if ai is not None:
+            cfg.trip.ai = ai
         t0 = time.perf_counter()
         run_trip(cfg, dump, output, music, verbose)
     except ReelForgeError as exc:

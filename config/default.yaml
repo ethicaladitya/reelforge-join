@@ -107,6 +107,10 @@ clips:
     - ".mkv"
 
 trip:
-  length: 30              # target reel length in seconds
+  lengths: [30]           # one reel per target length, e.g. [15, 30, 60]
   cut: 1.6                # seconds per shot, snapped to whole beats of the music
   hook: true              # open on the best shot, the rest in capture order
+  ai: true                # Claude rates shots, writes title, labels, caption and a music brief
+  title: ""               # on-screen title over the opening shot ("" = Claude's suggestion)
+  labels: true            # Claude's short place/moment labels on a few shots
+  music_gen: none         # none | acestep (local, free) | lyria (Gemini API, GEMINI_API_KEY)

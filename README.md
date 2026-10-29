@@ -181,27 +181,44 @@ To use a font that isn't installed, drop its `.ttf`/`.otf` into `assets/fonts/` 
 
 ### Trip mode
 
-Point it at a whole trip dump (photos and videos, subfolders fine, iPhone HEIC and HDR included)
-and a song. It picks the best moments and cuts them on the beat.
+Point it at a whole trip dump (photos and videos, subfolders fine, iPhone HEIC and HDR included).
+It picks the best moments, cuts them on the beat, keeps people in frame and writes the caption.
+Or open **Trip** in the web UI (`reelforge ui`) and drop the files there.
 
 ```bash
-reelforge trip ~/Pictures/goa-2026 --music music/song.mp3            # 30 s, travel style
-reelforge trip ~/Pictures/goa-2026 -m song.mp3 --length 15 --cut 0.8  # shorter, faster cuts
-reelforge trip ~/Pictures/goa-2026 -m song.mp3 --style premium --fit blur
+reelforge trip ~/Pictures/goa-2026 --music music/song.mp3             # 30 s, travel style
+reelforge trip ~/Pictures/goa-2026 --music-gen acestep -l 15 -l 30 -l 60
+reelforge trip ~/Pictures/goa-2026 -m song.mp3 --cut 0.8 --title "Goa, October"
+reelforge trip ~/Pictures/goa-2026 -m song.mp3 --style premium --fit blur --no-ai
 ```
 
-1. Orders everything by capture time (exiftool; file time if it's missing).
+1. Orders everything by capture time and reads GPS (exiftool; file time if it's missing).
 2. Scores every photo and every 6 s of video: sharp, well exposed, moving but not shaky.
    Near-duplicates (bursts, the same view twice) are dropped.
-3. Finds the song's tempo and first beat; each shot lasts a whole number of beats (`--cut`
-   is the target, snapped to the beat), so every cut lands on one.
-4. Opens on the best shot, then the rest in the order they happened. Photos get a slow
-   zoom in or out, videos use their best stretch, HDR is tone-mapped to SDR.
+3. Claude looks at the best 48 as contact sheets and re-rates them, drops the weak ones, and
+   writes a title, a few place labels (from GPS), the post caption, hashtags, songs to try in
+   Instagram and a brief for the music. It uses `ANTHROPIC_API_KEY` from `.env` when set,
+   otherwise your logged-in Claude Code (`claude -p`). `--no-ai` skips it.
+4. Music: your song (`--music`), or one generated to fit the trip (`--music-gen`, below).
+5. Tracks the beats, following the tempo if it drifts. Each shot lasts a whole number of
+   beats (`--cut` is the target), so every cut lands on one.
+6. Opens on the best shot, then the rest in the order they happened. Photos get a slow
+   zoom in or out, videos use their best stretch, HDR is tone-mapped to SDR, and wide shots
+   are cropped around the faces, people or main object (Apple Vision, on-device).
 
-It writes `trip_reel.mp4` (with the song) and `trip_reel_nomusic.mp4`. Instagram's licensed
-songs can only be added in the app: upload the no-music copy, pick the same song in
-Instagram, and the cuts still land on its beats if the song starts at the same point. Use the
-music version for royalty-free tracks.
+For each length (`-l`, repeatable) it writes `trip_reel_<n>s.mp4` with music and a
+`_nomusic` copy, plus `trip_reel_caption.txt`. Instagram's licensed songs can only be added
+in the app: upload the no-music copy and pick a song there (the caption file suggests some).
+
+**Generated music** (`--music-gen` or `trip.music_gen`):
+
+| Engine | Cost | Setup |
+|---|---|---|
+| `acestep` | Free, runs on this Mac | `git clone https://github.com/ace-step/ACE-Step-1.5 ~/dev/vendor/ACE-Step-1.5 && cd ~/dev/vendor/ACE-Step-1.5 && uv sync`. First run downloads ~10 GB of models (keep 20 GB free). Set `ACESTEP_DIR` if it lives elsewhere. |
+| `lyria` | About $0.04–0.08 per track | `GEMINI_API_KEY=...` in `.env` (Google AI Studio). Output carries Google's SynthID watermark. |
+
+The track is instrumental, at the tempo and mood from Claude's brief, and saved next to the
+reels as `trip_reel_music.*`.
 
 The `travel` style (default here) is punchy colour, a vignette and a punch-in on every other cut.
 Set `transitions.type: flash` in your config for a white flash on each cut.

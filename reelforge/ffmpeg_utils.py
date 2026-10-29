@@ -203,17 +203,18 @@ def loudnorm_filter(target: float = -14.0, tp: float = -1.0, lra: float = 11.0) 
     return f"loudnorm=I={target}:TP={tp}:LRA={lra}:print_format=none"
 
 
-def scale_pad_filter(width: int, height: int, fit: str = "pad") -> str:
+def scale_pad_filter(width: int, height: int, fit: str = "pad", x_centre: float = 0.5) -> str:
     """Fit video into (width x height).
 
     pad  — whole frame, black bars (letterbox/pillarbox)
-    crop — fill the frame, centre-crop the overflow (best for a centred speaker)
+    crop — fill the frame, crop the overflow around *x_centre* (0 = left edge, 1 = right)
     blur — whole frame over a blurred, zoomed copy of itself
     """
     if fit == "crop":
+        x = "" if x_centre == 0.5 else f":x='max(0,min(iw-ow,iw*{x_centre:.3f}-ow/2))'"
         return (
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={width}:{height},setsar=1"
+            f"crop={width}:{height}{x},setsar=1"
         )
     if fit == "blur":
         return (

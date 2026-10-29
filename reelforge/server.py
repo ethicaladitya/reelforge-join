@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from .config import load_config
+from .config import TripConfig, load_config
 from .exceptions import ReelForgeError
 from .ffmpeg_utils import probe, require_ffmpeg
 
@@ -610,6 +610,7 @@ UI_HTML = r"""<!DOCTYPE html>
   <div class="tagline">AI clips → polished vertical reels</div>
   <nav>
     <a href="/render" style="color:var(--accent);border-color:var(--accent);">Render</a>
+    <a href="/trip">Trip</a>
     <a href="/library">Library</a>
     <a href="/settings">Settings</a>
     <a href="/auth/logout" id="nav-user" title="Sign out" style="display:flex;align-items:center;gap:6px;">
@@ -1414,7 +1415,7 @@ async def upload_music(
 ) -> dict[str, str]:
     user = _require_user(request)
     uid = user["sub"]
-    sid = session_id or "default"
+    sid = Path(session_id or "default").name
     music_dir = user_uploads(uid) / sid / "music"
     music_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1504,22 +1505,34 @@ async def start_render(request: Request, payload: RenderPayload) -> dict[str, st
 
 
 @app.get("/api/jobs")
-async def list_jobs() -> list[dict[str, Any]]:
+async def list_jobs(request: Request) -> list[dict[str, Any]]:
+    uid = _require_user(request)["sub"]
     with _job_lock:
-        return list(_jobs.values())
+        return [j for j in _jobs.values() if j.get("user_id") == uid]
 
 
 @app.get("/api/jobs/{job_id}")
-async def get_job_status(job_id: str) -> dict[str, Any]:
+async def get_job_status(job_id: str, request: Request) -> dict[str, Any]:
+    uid = _require_user(request)["sub"]
     try:
-        return _get_job(job_id)
+        job = _get_job(job_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("user_id") != uid:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
 
 
 @app.websocket("/api/ws/{job_id}")
 async def websocket_progress(websocket: WebSocket, job_id: str) -> None:
     await websocket.accept()
+    user = websocket.session.get("user") or {}
+    with _job_lock:
+        owner = _jobs.get(job_id, {}).get("user_id")
+    if not user or owner != user.get("sub"):
+        await websocket.send_text(json.dumps({"error": "Job not found"}))
+        await websocket.close()
+        return
     try:
         last_log_count = 0
         while True:
@@ -2173,6 +2186,7 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
   <div class="logo">Reel<span>Forge</span></div>
   <nav>
     <a href="/render">Render</a>
+    <a href="/trip">Trip</a>
     <a href="/library">Library</a>
     <a href="/settings" class="active">Settings</a>
     <a href="/auth/logout" id="nav-user">
@@ -2302,7 +2316,7 @@ async def list_library(request: Request) -> list[dict[str, Any]]:
     for p in sorted(out_dir.glob("reel_*.mp4"), key=lambda f: f.stat().st_mtime, reverse=True):
         stat = p.stat()
         job_meta: dict[str, Any] = {}
-        short = p.stem.replace("reel_", "")
+        short = p.stem.replace("reel_", "").removeprefix("trip-")[:8]
         with _job_lock:
             for jid, job in _jobs.items():
                 if jid[:8] == short:
@@ -2330,6 +2344,153 @@ async def editor_entry(request: Request) -> RedirectResponse:
 async def library_page(request: Request) -> HTMLResponse:
     _require_user_page(request)
     return HTMLResponse(LIBRARY_HTML)
+
+
+# ---------------------------------------------------------------------------
+# Trip mode: a folder of trip photos and clips → beat-synced reels
+# ---------------------------------------------------------------------------
+
+_TRIP_STAGES = {"Discover media": 5, "Score shots": 12, "Claude picks shots": 35,
+                "Make music": 50, "Find the beat": 65}  # then "Render <n>s reel": 80
+
+
+def _run_trip_thread(jid: str, dump: Path, output: Path, overrides: dict[str, Any],
+                     music: Path | None) -> None:
+    _update_job(jid, status="running", started_at=time.time())
+    handler = ProgressLogger(jid)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    rf_log = logging.getLogger("reelforge")
+    rf_log.addHandler(handler)
+
+    import reelforge.logger as _rl
+
+    original_enter = _rl.StepLogger.__enter__
+
+    def _enter(self: _rl.StepLogger) -> _rl.StepLogger:
+        pct = _TRIP_STAGES.get(self._label, 80 if self._label.startswith("Render") else None)
+        if pct is not None:
+            _update_job(jid, stage=self._label, progress=pct)
+        return original_enter(self)
+
+    # ponytail: patches the class like _run_pipeline_thread does; two jobs at once share it
+    _rl.StepLogger.__enter__ = _enter  # type: ignore[method-assign]
+    try:
+        import yaml
+
+        from .config import build_config
+        from .trip import run_trip
+
+        with (BASE_DIR / "config" / "default.yaml").open() as f:
+            base_raw = yaml.safe_load(f) or {}
+        result = run_trip(build_config(base_raw, overrides), dump, output, music)
+        _update_job(
+            jid, status="done", progress=100, stage="Complete", finished_at=time.time(),
+            output=str(result.reels[0].path) if result.reels else None,
+            total_duration=result.reels[-1].duration if result.reels else None,
+            outputs=[{"length": r.length, "file": r.path.name, "nomusic": r.silent_path.name,
+                      "duration": round(r.duration, 1), "shots": r.shot_count}
+                     for r in result.reels],
+            caption=result.caption_path.read_text() if result.caption_path else "",
+        )
+    except ReelForgeError as exc:
+        _update_job(jid, status="error", error=str(exc), finished_at=time.time())
+    except Exception as exc:
+        import traceback
+        _update_job(jid, status="error", error=f"{exc}\n{traceback.format_exc()}",
+                    finished_at=time.time())
+    finally:
+        rf_log.removeHandler(handler)
+        _rl.StepLogger.__enter__ = original_enter  # type: ignore[method-assign]
+
+
+@app.get("/trip", response_class=HTMLResponse)
+async def trip_page(request: Request) -> HTMLResponse:
+    _require_user_page(request)
+    return HTMLResponse((Path(__file__).parent / "ui" / "trip.html").read_text())
+
+
+@app.post("/api/trip/upload")
+async def upload_trip_media(
+    request: Request,
+    file: UploadFile = File(...),
+    session_id: str = Form(""),
+) -> dict[str, str]:
+    from .trip import PHOTO_EXTS, VIDEO_EXTS
+
+    user = _require_user(request)
+    name = Path(file.filename or "").name
+    if Path(name).suffix.lower() not in PHOTO_EXTS | VIDEO_EXTS:
+        raise HTTPException(status_code=400, detail=f"Not a photo or video: {name}")
+    dest_dir = user_uploads(user["sub"]) / Path(session_id or "default").name / "trip"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    stem, suffix = Path(name).stem, Path(name).suffix
+    for n in range(10_000):
+        dest = dest_dir / (name if n == 0 else f"{stem}_{n}{suffix}")
+        try:
+            f = await aiofiles.open(dest, "xb")  # exclusive create: parallel uploads can't collide
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise HTTPException(status_code=409, detail=f"Too many files named {name}")
+    try:
+        while chunk := await file.read(1024 * 1024):
+            await f.write(chunk)
+    finally:
+        await f.close()
+    return {"filename": dest.name}
+
+
+class TripPayload(BaseModel):
+    session_id: str = "default"
+    lengths: list[float] = [30.0]
+    music: str | None = None  # a song uploaded through /api/upload/music
+    music_gen: str = "none"   # none | acestep | lyria
+    style: str = "travel"
+    fit: str = "crop"
+    cut: float = 1.6
+    title: str = ""
+    ai: bool = True
+    label: str = ""
+
+
+@app.post("/api/trip/render")
+async def start_trip(request: Request, payload: TripPayload) -> dict[str, str]:
+    user = _require_user(request)
+    uid = user["sub"]
+    _ensure_user_dirs(uid)
+    sid = Path(payload.session_id or "default").name
+    dump = user_uploads(uid) / sid / "trip"
+    if not dump.is_dir():
+        raise HTTPException(status_code=400, detail="Upload some photos or clips first")
+    if not 1 <= len(payload.lengths) <= 3 or not all(5 <= n <= 90 for n in payload.lengths):
+        raise HTTPException(status_code=400, detail="Pick one to three lengths of 5-90 seconds")
+    trip_cfg = {"lengths": payload.lengths, "cut": payload.cut, "title": payload.title,
+                "ai": payload.ai, "music_gen": payload.music_gen}
+    try:
+        TripConfig.model_validate(trip_cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with _job_lock:
+        busy = any(j.get("user_id") == uid and j.get("kind") == "trip"
+                   and j["status"] in ("pending", "running") for j in _jobs.values())
+    if busy:
+        raise HTTPException(status_code=409, detail="A trip reel is already being made")
+
+    jid = _new_job()
+    _update_job(jid, label=payload.label or "Trip reel", user_id=uid, kind="trip")
+    music = user_uploads(uid) / sid / "music" / Path(payload.music).name if payload.music else None
+    overrides = {
+        "style": payload.style,
+        "output": {"fit": payload.fit},
+        "trip": trip_cfg,
+    }
+    threading.Thread(
+        target=_run_trip_thread,
+        args=(jid, dump, user_outputs(uid) / f"reel_trip-{jid[:8]}.mp4", overrides, music),
+        daemon=True,
+    ).start()
+    return {"job_id": jid}
 
 
 # ---------------------------------------------------------------------------
@@ -2500,6 +2661,7 @@ LIBRARY_HTML = r"""<!DOCTYPE html>
   <div class="logo">Reel<span>Forge</span></div>
   <nav>
     <a href="/render">Render</a>
+    <a href="/trip">Trip</a>
     <a href="/library" class="active">Library</a>
     <a href="/settings">Settings</a>
     <a href="/auth/logout" id="nav-user" style="display:flex;align-items:center;gap:6px;">

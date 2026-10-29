@@ -8,7 +8,6 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
-
 # ---------------------------------------------------------------------------
 # Sub-models
 # ---------------------------------------------------------------------------
@@ -170,10 +169,38 @@ class ClipsConfig(BaseModel):
     extensions: list[str] = Field(default_factory=lambda: [".mp4", ".mov", ".webm", ".mkv"])
 
 
+MUSIC_ENGINES = ("none", "acestep", "lyria")
+
+
 class TripConfig(BaseModel):
-    length: float = 30.0  # target reel length in seconds
+    lengths: list[float] = Field(default_factory=lambda: [30.0])  # one reel per target length
     cut: float = 1.6      # target seconds per shot; snapped to whole beats of the music
     hook: bool = True     # open on the best-scoring shot, the rest in the order they were taken
+    ai: bool = True       # Claude rates shots and writes title, labels, caption and music brief
+    title: str = ""       # on-screen title over the opening shot ("" = Claude's, or none)
+    labels: bool = True   # Claude's short place/moment labels on a few shots
+    music_gen: str = "none"  # none | acestep | lyria: generate a track when no song is given
+
+    @field_validator("music_gen")
+    @classmethod
+    def validate_music_gen(cls, v: str) -> str:
+        if v not in MUSIC_ENGINES:
+            raise ValueError(f"trip.music_gen must be one of {MUSIC_ENGINES}")
+        return v
+
+    @field_validator("lengths")
+    @classmethod
+    def validate_lengths(cls, v: list[float]) -> list[float]:
+        if not v or not all(3 <= n <= 180 for n in v):
+            raise ValueError("trip.lengths must be 3-180 seconds each")
+        return v
+
+    @field_validator("cut")
+    @classmethod
+    def validate_cut(cls, v: float) -> float:
+        if not 0.3 <= v <= 10:
+            raise ValueError("trip.cut must be 0.3-10 seconds")
+        return v
 
 
 # ---------------------------------------------------------------------------

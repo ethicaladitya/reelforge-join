@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Reel Editor — Trip</title>
+<style>
+  :root {
+    --bg: #0f0f13; --surface: #1a1a23; --surface2: #23232f;
+    --accent: #FFD400; --accent2: #ff6b35; --text: #f0f0f5; --muted: #7a7a90;
+    --border: #2e2e3e; --success: #4ade80; --error: #f87171; --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--text); min-height: 100vh; }
+  header { display: flex; align-items: center; gap: 12px; padding: 18px 32px;
+           border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
+  header .logo { font-size: 22px; font-weight: 800; }
+  header .logo span { color: var(--accent); }
+  header nav { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  header nav a { font-size: 13px; font-weight: 600; color: var(--muted); text-decoration: none;
+                 padding: 6px 14px; border-radius: 8px; border: 1px solid var(--border); }
+  header nav a:hover, header nav a.active { color: var(--accent); border-color: var(--accent); }
+
+  .page { max-width: 1100px; margin: 0 auto; padding: 32px 24px;
+          display: grid; grid-template-columns: 1.2fr 1fr; gap: 24px; }
+  @media (max-width: 860px) { .page { grid-template-columns: 1fr; padding: 20px 16px; }
+                              header { padding: 14px 16px; } }
+  h1 { font-size: 24px; font-weight: 800; margin-bottom: 6px; }
+  .sub { font-size: 14px; color: var(--muted); margin-bottom: 20px; line-height: 1.5; }
+  .card { background: var(--surface); border: 1px solid var(--border);
+          border-radius: var(--radius); padding: 20px; margin-bottom: 20px; }
+  .card h2 { font-size: 13px; font-weight: 800; text-transform: uppercase;
+             letter-spacing: 0.06em; color: var(--muted); margin-bottom: 14px; }
+
+  #drop { border: 2px dashed var(--border); border-radius: var(--radius); padding: 36px 16px;
+          text-align: center; cursor: pointer; transition: all 0.15s; }
+  #drop.over { border-color: var(--accent); background: rgba(255,212,0,0.05); }
+  #drop strong { display: block; font-size: 16px; margin-bottom: 6px; }
+  #drop span { font-size: 13px; color: var(--muted); }
+  .pick-row { display: flex; gap: 10px; justify-content: center; margin-top: 14px; flex-wrap: wrap; }
+  .counts { margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .bar { height: 6px; background: var(--surface2); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+  .bar div { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent2));
+             transition: width 0.3s; }
+
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+         padding: 10px 0; border-top: 1px solid var(--border); }
+  .row:first-of-type { border-top: none; }
+  .row label.name { font-size: 14px; font-weight: 600; }
+  .row .hint { display: block; font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+  select, input[type=text] { background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+                             border-radius: 8px; padding: 8px 10px; font-size: 13px; min-width: 0; }
+  input[type=text] { width: 100%; }
+  select:focus, input:focus { outline: none; border-color: var(--accent); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip input { display: none; }
+  .chip span { display: inline-block; padding: 6px 12px; border-radius: 999px; font-size: 13px;
+               border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+  .chip input:checked + span { border-color: var(--accent); color: var(--accent);
+                               background: rgba(255,212,0,0.08); }
+  .stack { display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+  #song-row { display: none; }
+
+  .btn { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--border);
+         background: var(--surface2); color: var(--text); font-size: 13px; font-weight: 700;
+         cursor: pointer; text-decoration: none; display: inline-block; }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn-primary { width: 100%; padding: 14px; font-size: 15px; background: var(--accent);
+                 color: #000; border-color: var(--accent); }
+  .btn-primary:hover { background: #ffe033; color: #000; }
+  .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  #status { display: none; }
+  .stage { font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+  #log { margin-top: 12px; max-height: 220px; overflow-y: auto; font-family: "SF Mono", monospace;
+         font-size: 11px; color: var(--muted); white-space: pre-wrap; line-height: 1.5; }
+  .err { color: var(--error); }
+  #results { display: none; }
+  .reels { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+  .reel video { width: 100%; aspect-ratio: 9/16; background: #000; border-radius: 10px; }
+  .reel .meta { font-size: 12px; color: var(--muted); margin: 6px 0; }
+  .reel .links { display: flex; gap: 6px; flex-wrap: wrap; }
+  .reel .links a { font-size: 12px; color: var(--accent); text-decoration: none; }
+  textarea { width: 100%; min-height: 160px; background: var(--surface2); color: var(--text);
+             border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: inherit;
+             font-size: 13px; line-height: 1.5; resize: vertical; margin: 10px 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">Reel<span>Forge</span></div>
+  <nav>
+    <a href="/render">Render</a>
+    <a href="/trip" class="active">Trip</a>
+    <a href="/library">Library</a>
+    <a href="/settings">Settings</a>
+    <a href="/auth/logout">Sign out</a>
+  </nav>
+</header>
+
+<div class="page">
+  <section>
+    <h1>Trip reel</h1>
+    <p class="sub">Drop the whole trip: photos and clips, straight off your phone. ReelForge
+      picks the best moments, cuts them on the beat and keeps people in frame.</p>
+
+    <div class="card">
+      <div id="drop">
+        <strong>Drop photos and videos here</strong>
+        <span>JPG, HEIC, PNG, MOV, MP4. As many as you like.</span>
+        <div class="pick-row">
+          <label class="btn">Choose files<input id="pick-files" type="file" multiple
+                 accept="image/*,video/*,.heic,.heif" hidden></label>
+          <label class="btn">Choose a folder<input id="pick-folder" type="file" webkitdirectory hidden></label>
+        </div>
+      </div>
+      <div class="counts" id="counts">Nothing uploaded yet.</div>
+      <div class="bar"><div id="up-bar"></div></div>
+    </div>
+
+    <div class="card" id="status">
+      <h2>Making your reels</h2>
+      <div class="stage" id="stage">Starting…</div>
+      <div class="bar"><div id="job-bar"></div></div>
+      <div id="log"></div>
+    </div>
+
+    <div class="card" id="results">
+      <h2>Your reels</h2>
+      <div class="reels" id="reels"></div>
+      <div id="caption-box" style="display:none;margin-top:18px">
+        <h2>Caption</h2>
+        <textarea id="caption"></textarea>
+        <button class="btn" id="copy">Copy caption</button>
+        <a class="btn" href="/library">Publish from Library →</a>
+      </div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h2>Settings</h2>
+      <div class="row">
+        <label class="name">Lengths<span class="hint">One reel per length</span></label>
+        <div class="chips">
+          <label class="chip"><input type="checkbox" name="len" value="15"><span>15 s</span></label>
+          <label class="chip"><input type="checkbox" name="len" value="30" checked><span>30 s</span></label>
+          <label class="chip"><input type="checkbox" name="len" value="60"><span>60 s</span></label>
+        </div>
+      </div>
+      <div class="stack">
+        <label class="name" for="music-mode">Music</label>
+        <select id="music-mode">
+          <option value="acestep">Generate to fit the trip, on this Mac (ACE-Step, free)</option>
+          <option value="lyria">Generate to fit the trip with Google Lyria (paid API)</option>
+          <option value="song">Use my song</option>
+          <option value="none">No music (add a song in Instagram)</option>
+        </select>
+        <div id="song-row"><input id="song" type="file" accept="audio/*"></div>
+        <span class="hint" style="font-size:12px;color:var(--muted)">Every reel also comes as a
+          no-music copy, so you can pick a song inside Instagram instead.</span>
+      </div>
+      <div class="row">
+        <label class="name" for="pace">Pace</label>
+        <select id="pace">
+          <option value="2.2">Relaxed</option>
+          <option value="1.6" selected>Normal</option>
+          <option value="0.9">Fast</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="name" for="style">Look</label>
+        <select id="style">
+          <option value="travel" selected>Travel: punchy colour, punch-ins</option>
+          <option value="premium">Premium: warm, calm</option>
+          <option value="editorial">Editorial: cream film</option>
+          <option value="clean">Clean: cool, neutral</option>
+          <option value="kinetic">Kinetic: loud and fast</option>
+          <option value="classic">As shot</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="name" for="fit">Wide shots<span class="hint">How landscape fills 9:16</span></label>
+        <select id="fit">
+          <option value="crop" selected>Crop, keep people in frame</option>
+          <option value="blur">Whole frame, blurred fill</option>
+          <option value="pad">Whole frame, black bars</option>
+        </select>
+      </div>
+      <div class="stack">
+        <label class="name" for="title">Title on the first shot</label>
+        <input id="title" type="text" placeholder="Leave empty and Claude suggests one">
+      </div>
+      <div class="row">
+        <label class="name" for="ai">Let Claude pick shots
+          <span class="hint">and write title, place labels and caption</span></label>
+        <input id="ai" type="checkbox" checked style="width:18px;height:18px;accent-color:var(--accent)">
+      </div>
+    </div>
+    <button class="btn btn-primary" id="go" disabled>Make reels</button>
+  </aside>
+</div>
+
+<script>
+const sessionId = 'trip-' + Math.random().toString(36).slice(2, 10);
+const MEDIA = /\.(jpe?g|png|heic|heif|mov|mp4|m4v|mkv|webm)$/i;
+const $ = id => document.getElementById(id);
+let total = 0, done = 0, failed = 0, bytesTotal = 0, bytesDone = 0, uploading = 0;
+
+function upload(url, fd, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress = e => onProgress(e.loaded);
+    xhr.onload = () => xhr.status < 300 ? resolve(JSON.parse(xhr.responseText))
+                                        : reject(new Error(xhr.responseText));
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.send(fd);
+  });
+}
+
+function showCounts() {
+  const left = total - done - failed;
+  $('counts').textContent = total === 0 ? 'Nothing uploaded yet.'
+    : `${done} of ${total} uploaded` + (failed ? `, ${failed} failed` : '') + (left ? '…' : '.');
+  $('up-bar').style.width = bytesTotal ? `${100 * bytesDone / bytesTotal}%` : '0%';
+  $('go').disabled = uploading > 0 || done === 0;
+}
+
+async function addFiles(list) {
+  const files = [...list].filter(f => MEDIA.test(f.name));
+  total += files.length;
+  bytesTotal += files.reduce((n, f) => n + f.size, 0);
+  showCounts();
+  const queue = [...files];
+  const worker = async () => {
+    while (queue.length) {
+      const f = queue.shift();
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('session_id', sessionId);
+      let last = 0;
+      uploading++;
+      try {
+        await upload('/api/trip/upload', fd, n => { bytesDone += n - last; last = n; showCounts(); });
+        done++;
+      } catch (e) { failed++; }
+      uploading--;
+      bytesDone += f.size - last;
+      showCounts();
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+}
+
+const drop = $('drop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); });
+$('pick-files').addEventListener('change', e => addFiles(e.target.files));
+$('pick-folder').addEventListener('change', e => addFiles(e.target.files));
+$('music-mode').addEventListener('change', e => {
+  $('song-row').style.display = e.target.value === 'song' ? 'block' : 'none';
+});
+
+$('go').addEventListener('click', async () => {
+  const lengths = [...document.querySelectorAll('input[name=len]:checked')].map(i => +i.value);
+  if (!lengths.length) { alert('Pick at least one length.'); return; }
+  const mode = $('music-mode').value;
+  let music = null;
+  if (mode === 'song') {
+    const song = $('song').files[0];
+    if (!song) { alert('Choose a song, or pick another music option.'); return; }
+    const fd = new FormData();
+    fd.append('file', song);
+    fd.append('session_id', sessionId);
+    music = (await upload('/api/upload/music', fd, () => {})).filename;
+  }
+  $('go').disabled = true;
+  $('status').style.display = 'block';
+  $('results').style.display = 'none';
+  $('log').textContent = '';
+  const r = await fetch('/api/trip/render', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      session_id: sessionId, lengths, music,
+      music_gen: ['acestep', 'lyria'].includes(mode) ? mode : 'none',
+      cut: +$('pace').value, style: $('style').value, fit: $('fit').value,
+      title: $('title').value.trim(), ai: $('ai').checked,
+      label: $('title').value.trim() || 'Trip reel',
+    }),
+  });
+  const body = await r.json();
+  if (!r.ok) { fail(body.detail || 'Could not start'); return; }
+  watch(body.job_id);
+});
+
+function watch(jobId) {
+  let seen = 0;
+  const timer = setInterval(async () => {
+    const job = await (await fetch(`/api/jobs/${jobId}`)).json();
+    $('stage').textContent = job.stage || 'Working…';
+    $('job-bar').style.width = `${job.progress || 0}%`;
+    const lines = job.log.slice(seen).map(l => l.replace(/\[\/?[a-z ]+\]/g, '')); // rich markup
+    $('log').textContent += lines.join('\n') + (lines.length ? '\n' : '');
+    seen = job.log.length;
+    $('log').scrollTop = $('log').scrollHeight;
+    if (job.status === 'done') { clearInterval(timer); showResults(job); }
+    if (job.status === 'error') { clearInterval(timer); fail(job.error); }
+  }, 1500);
+}
+
+function fail(msg) {
+  $('stage').innerHTML = '<span class="err"></span>';
+  $('stage').firstChild.textContent = 'Failed: ' + String(msg).split('\n')[0];
+  $('go').disabled = false;
+}
+
+function showResults(job) {
+  $('stage').textContent = 'Done';
+  $('go').disabled = false;
+  $('results').style.display = 'block';
+  const reels = $('reels');
+  reels.innerHTML = '';
+  for (const o of job.outputs || []) {
+    const div = document.createElement('div');
+    div.className = 'reel';
+    div.innerHTML = `<video controls playsinline preload="metadata"></video>
+      <div class="meta"></div>
+      <div class="links"><a download>Download</a><a download>No-music copy</a></div>`;
+    div.querySelector('video').src = `/api/output/${encodeURIComponent(o.file)}`;
+    div.querySelector('.meta').textContent = `${o.duration}s · ${o.shots} shots`;
+    const [a, b] = div.querySelectorAll('a');
+    a.href = `/api/output/${encodeURIComponent(o.file)}`;
+    b.href = `/api/output/${encodeURIComponent(o.nomusic)}`;
+    reels.appendChild(div);
+  }
+  if (job.caption) {
+    $('caption-box').style.display = 'block';
+    $('caption').value = job.caption;
+  }
+}
+
+$('copy').addEventListener('click', () => {
+  navigator.clipboard.writeText($('caption').value);
+  $('copy').textContent = 'Copied';
+  setTimeout(() => $('copy').textContent = 'Copy caption', 1500);
+});
+</script>
+</body>
+</html>
