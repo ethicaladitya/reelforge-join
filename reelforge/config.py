@@ -94,7 +94,7 @@ class TransitionConfig(BaseModel):
     @field_validator("type")
     @classmethod
     def validate_type(cls, v: str) -> str:
-        allowed = {"none", "fade", "dissolve", "dip_to_black"}
+        allowed = {"none", "fade", "dissolve", "dip_to_black", "flash"}
         if v not in allowed:
             raise ValueError(f"transition.type must be one of {allowed}")
         return v
@@ -170,6 +170,12 @@ class ClipsConfig(BaseModel):
     extensions: list[str] = Field(default_factory=lambda: [".mp4", ".mov", ".webm", ".mkv"])
 
 
+class TripConfig(BaseModel):
+    length: float = 30.0  # target reel length in seconds
+    cut: float = 1.6      # target seconds per shot; snapped to whole beats of the music
+    hook: bool = True     # open on the best-scoring shot, the rest in the order they were taken
+
+
 # ---------------------------------------------------------------------------
 # Root config
 # ---------------------------------------------------------------------------
@@ -189,6 +195,7 @@ class ReelForgeConfig(BaseModel):
     output: OutputConfig = Field(default_factory=OutputConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     clips: ClipsConfig = Field(default_factory=ClipsConfig)
+    trip: TripConfig = Field(default_factory=TripConfig)
 
 
 # ---------------------------------------------------------------------------

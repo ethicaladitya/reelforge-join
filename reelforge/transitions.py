@@ -55,6 +55,7 @@ def _xfade_type(transition_type: str) -> str:
         "fade": "fade",
         "dissolve": "dissolve",
         "dip_to_black": "fadeblack",
+        "flash": "fadewhite",
     }
     return mapping.get(transition_type, "fade")
 

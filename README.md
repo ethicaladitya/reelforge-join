@@ -179,6 +179,33 @@ Use `blur` to keep the whole frame over a blurred fill, or `pad` for black bars.
 To use a font that isn't installed, drop its `.ttf`/`.otf` into `assets/fonts/` and set
 `captions.font.family` to its family name.
 
+### Trip mode
+
+Point it at a whole trip dump (photos and videos, subfolders fine, iPhone HEIC and HDR included)
+and a song. It picks the best moments and cuts them on the beat.
+
+```bash
+reelforge trip ~/Pictures/goa-2026 --music music/song.mp3            # 30 s, travel style
+reelforge trip ~/Pictures/goa-2026 -m song.mp3 --length 15 --cut 0.8  # shorter, faster cuts
+reelforge trip ~/Pictures/goa-2026 -m song.mp3 --style premium --fit blur
+```
+
+1. Orders everything by capture time (exiftool; file time if it's missing).
+2. Scores every photo and every 6 s of video: sharp, well exposed, moving but not shaky.
+   Near-duplicates (bursts, the same view twice) are dropped.
+3. Finds the song's tempo and first beat; each shot lasts a whole number of beats (`--cut`
+   is the target, snapped to the beat), so every cut lands on one.
+4. Opens on the best shot, then the rest in the order they happened. Photos get a slow
+   zoom in or out, videos use their best stretch, HDR is tone-mapped to SDR.
+
+It writes `trip_reel.mp4` (with the song) and `trip_reel_nomusic.mp4`. Instagram's licensed
+songs can only be added in the app: upload the no-music copy, pick the same song in
+Instagram, and the cuts still land on its beats if the song starts at the same point. Use the
+music version for royalty-free tracks.
+
+The `travel` style (default here) is punchy colour, a vignette and a punch-in on every other cut.
+Set `transitions.type: flash` in your config for a white flash on each cut.
+
 ---
 
 ## Configuration

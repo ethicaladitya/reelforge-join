@@ -105,3 +105,8 @@ clips:
     - ".mov"
     - ".webm"
     - ".mkv"
+
+trip:
+  length: 30              # target reel length in seconds
+  cut: 1.6                # seconds per shot, snapped to whole beats of the music
+  hook: true              # open on the best shot, the rest in capture order

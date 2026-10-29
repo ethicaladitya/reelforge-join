@@ -73,6 +73,7 @@ class StreamInfo:
     r_frame_rate: str | None
     sample_rate: int | None
     channels: int | None
+    color_transfer: str | None = None  # arib-std-b67 (HLG) / smpte2084 (PQ) mean HDR
 
 
 @dataclass
@@ -140,6 +141,7 @@ def probe(path: Path) -> ProbeResult:
                 r_frame_rate=s.get("r_frame_rate"),
                 sample_rate=int(s["sample_rate"]) if "sample_rate" in s else None,
                 channels=s.get("channels"),
+                color_transfer=s.get("color_transfer"),
             )
         )
 

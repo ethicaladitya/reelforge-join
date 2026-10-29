@@ -168,5 +168,58 @@ def render(
     console.print(f"\n[dim]Total time: {elapsed:.1f}s[/dim]")
 
 
+# ---------------------------------------------------------------------------
+# Trip subcommand
+# ---------------------------------------------------------------------------
+
+
+@main.command(name="trip")
+@click.argument("dump", type=click.Path(path_type=Path, exists=True, file_okay=False))
+@click.option("--music", "-m", type=click.Path(path_type=Path, exists=True, dir_okay=False),
+              default=None, help="Song to cut to. Without it, cuts are evenly spaced and silent.")
+@click.option("--output", "-o", type=click.Path(path_type=Path),
+              default=Path("output/trip_reel.mp4"), show_default=True, help="Output video path.")
+@click.option("--length", "-l", type=float, default=None, help="Target length in seconds.")
+@click.option("--cut", type=float, default=None,
+              help="Seconds per shot before snapping to the beat (smaller = faster edit).")
+@click.option("--style", "-s", type=click.Choice(list(load_styles())), default="travel",
+              show_default=True, help="Style preset from config/styles.yaml.")
+@click.option("--fit", type=click.Choice(["pad", "crop", "blur"]), default=None,
+              help="How landscape shots fill the vertical frame.")
+@click.option("--config", "-c", type=click.Path(path_type=Path), default=None,
+              help="Path to a YAML config file.")
+@click.option("--verbose", "-v", is_flag=True, default=False, help="Show verbose FFmpeg output.")
+def trip(dump: Path, music: Path | None, output: Path, length: float | None, cut: float | None,
+         style: str, fit: str | None, config: Path | None, verbose: bool) -> None:
+    """Turn a folder of trip photos and clips into a beat-synced reel.
+
+    \b
+    Examples:
+      reelforge trip ~/Pictures/goa-2026 --music music/song.mp3
+      reelforge trip ~/Pictures/goa-2026 -m song.mp3 --length 15 --cut 0.8
+    """
+    from .trip import run_trip
+
+    get_logger("reelforge", verbose=verbose)
+    try:
+        require_ffmpeg()
+        cfg = load_config(config, style)
+        if fit:
+            cfg.output.fit = fit
+        if length:
+            cfg.trip.length = length
+        if cut:
+            cfg.trip.cut = cut
+        t0 = time.perf_counter()
+        run_trip(cfg, dump, output, music, verbose)
+    except ReelForgeError as exc:
+        console.print(f"\n[bold red]✘ Error:[/bold red] {exc}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted by user.[/yellow]")
+        sys.exit(130)
+    console.print(f"\n[dim]Total time: {time.perf_counter() - t0:.1f}s[/dim]")
+
+
 if __name__ == "__main__":
     main()

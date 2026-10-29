@@ -67,3 +67,10 @@ clean:
   transitions: { type: fade, duration: 0.2 }
   look: { grade: cool }
   audio: { voice_cleanup: true }
+
+# Travel (default for `reelforge trip`): punchy colour, punch-in on every other
+# cut, hard cuts on the beat. Swap transitions to flash for a white flash per cut.
+travel:
+  zoom: { punch_in: 1.06 }
+  transitions: { type: none }
+  look: { grade: punchy, vignette: true }
