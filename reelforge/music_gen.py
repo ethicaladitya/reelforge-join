@@ -94,5 +94,16 @@ def _acestep(prompt: str, bpm: int, seconds: float, out_dir: Path) -> Path:
         raise MusicGenError("ACE-Step took over 45 minutes; giving up") from exc
     lines = r.stdout.strip().splitlines()
     if r.returncode != 0 or not lines or not Path(lines[-1]).exists():
-        raise MusicGenError(f"ACE-Step failed: {(r.stderr or r.stdout).strip()[-500:]}")
+        how = (f"killed by signal {-r.returncode}" if r.returncode < 0
+               else f"exit {r.returncode}")
+        if r.returncode == -9:
+            how += ", usually macOS running out of memory or swap space"
+        log_path = _ACESTEP_DIR / "reelforge-last-run.log"  # out_dir is a temp dir
+        try:
+            log_path.write_text(r.stderr + r.stdout)
+            where = f"; full log in {log_path}"
+        except OSError:  # e.g. the disk is full
+            where = ""
+        raise MusicGenError(f"ACE-Step failed ({how}){where}: "
+                            f"{(r.stderr or r.stdout).strip()[-300:]}")
     return Path(lines[-1])
