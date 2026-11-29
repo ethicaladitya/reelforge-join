@@ -244,6 +244,17 @@ adds captions, the hook title, music, the end card and the -14 LUFS master.
 mode and Trip mode; the logged-in `claude` CLI works too), `PEXELS_API_KEY` (B-roll),
 `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID`, `GEMINI_API_KEY` (generated music).
 
+### Who can use the web app, and reel credits
+
+- `ALLOWED_EMAILS` (comma-separated): only these Google accounts can sign in. Unset means anyone.
+- Every person gets `FREE_REELS` reels (default 2). Each reel (talking head, trip or script)
+  takes one credit when it starts, and a render that fails gives it back. With none left, renders
+  and script writing are refused, and the top bar shows "0 reels left".
+- `ADMIN_EMAILS` (comma-separated): admins are never charged, can always sign in, and get a
+  **/admin** page (the "Admin" pill in the top bar) to add or remove credits for anyone by email,
+  even before that person has signed in.
+- The ledger is `output/users/_credits.json` (mode 600).
+
 ### Trip mode
 
 Point it at a whole trip dump (photos and videos, subfolders fine, iPhone HEIC and HDR included).
