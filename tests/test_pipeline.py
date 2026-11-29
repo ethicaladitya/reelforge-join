@@ -169,6 +169,7 @@ def _render(clips: Path, out: Path, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(pipeline_mod, "StepLogger", Recorder)
     cfg = load_config()
     cfg.watermark.enabled = False
+    cfg.review.enabled = False  # no Claude calls from tests; review has its own tests
     cfg.music.generate = "none"
     cfg.music.library = str(out.parent / "no-library")
     for key, value in overrides.items():
