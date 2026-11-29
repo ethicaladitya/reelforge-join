@@ -55,3 +55,24 @@ def test_jobs_are_private_and_bad_settings_refused(users_dir: Path) -> None:
     c.post("/api/trip/upload", data={"session_id": "s1"}, files={"file": ("a.jpg", b"x")})
     r = c.post("/api/trip/render", json={"session_id": "s1", "cut": 0})
     assert r.status_code == 400
+
+
+def test_free_music_option_reaches_the_trip_config(users_dir: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(server, "_spawn", lambda fn: fn())
+
+    def fake_trip(jid: str, dump: Path, out: Path, overrides: dict, music: Path | None) -> None:
+        seen.append(overrides["trip"])
+        server._update_job(jid, status="done")
+
+    monkeypatch.setattr(server, "_run_trip_thread", fake_trip)
+    c = _client("alice")
+    assert "Free music that fits the trip" in c.get("/trip").text
+    c.post("/api/trip/upload", data={"session_id": "s1"}, files={"file": ("a.jpg", b"x")})
+    assert c.post("/api/trip/render", json={"session_id": "s1", "free_music": True}).status_code == 200
+    assert seen[-1]["free_music"] is True
+    # An uploaded song wins over free music.
+    c.post("/api/upload/music", data={"session_id": "s1"}, files={"file": ("s.mp3", b"x")})
+    r = c.post("/api/trip/render", json={"session_id": "s1", "free_music": True, "music": "s.mp3"})
+    assert r.status_code == 200 and seen[-1]["free_music"] is False

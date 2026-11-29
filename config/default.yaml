@@ -146,3 +146,4 @@ trip:
   title: ""               # on-screen title over the opening shot ("" = Claude's suggestion)
   labels: true            # Claude's short place/moment labels on a few shots
   music_gen: none         # none | acestep (local, free) | lyria (Gemini API, GEMINI_API_KEY)
+  free_music: false       # no song given: a free CC0/CC BY track from Openverse, credited in the caption

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -29,6 +30,7 @@ from .ffmpeg_utils import HDR_TO_SDR, HDR_TRANSFERS, loudnorm_filter, probe, req
 from .framing import subject_x
 from .logger import StepLogger, console
 from .look import build_look_filter
+from .free_music import find_track
 from .music_gen import DEFAULT_BPM, DEFAULT_PROMPT, MusicGenError, generate_music
 from .transcriber import Word
 from .transitions import build_xfade_filter
@@ -81,6 +83,7 @@ class TripResult:
     reels: list[Reel]
     caption_path: Path | None = None
     music_path: Path | None = None
+    music_credit: str = ""   # attribution for a free (Openverse) track; also in the caption
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +568,20 @@ def run_trip(cfg: ReelForgeConfig, dump: Path, output: Path, music: Path | None 
                 except (DirectorError, subprocess.TimeoutExpired) as exc:
                     log.warning("Claude unavailable, using built-in scoring: %s", exc)
 
+        if not music and t.free_music:
+            with StepLogger("Find free music", log):
+                mood = free_music_query(brief.music.prompt if brief else "")
+                track = find_track(mood, lengths[-1] + 2, tmp / "music")
+                if track:
+                    music = output.with_name(f"{output.stem}_music{track.path.suffix}")
+                    shutil.copy2(track.path, music)
+                    result.music_path, result.music_credit = music, track.credit
+                    console.print(f"   {track.credit}")
+                else:
+                    log.warning("No free track found%s",
+                                "; generating one instead" if t.music_gen != "none"
+                                else ", reels will be silent")
+
         if not music and t.music_gen != "none":
             with StepLogger("Make music", log):
                 prompt, bpm = ((brief.music.prompt, brief.music.bpm) if brief
@@ -614,9 +631,13 @@ def run_trip(cfg: ReelForgeConfig, dump: Path, output: Path, music: Path | None 
                 shutil.copy2(silent, path)
             result.reels.append(Reel(length, path, silent_path, duration, len(picked)))
 
-    if brief:
+    if brief or result.music_credit:
+        # CC BY needs credit where the reel is posted, so it goes in the caption.
+        text = caption_text(brief) if brief else ""
+        if result.music_credit:
+            text = f"{text.rstrip()}\n\n{result.music_credit}\n".lstrip()
         result.caption_path = output.with_name(f"{output.stem}_caption.txt")
-        result.caption_path.write_text(caption_text(brief), encoding="utf-8")
+        result.caption_path.write_text(text, encoding="utf-8")
 
     console.print("\n[bold green]✔ Trip reels:[/bold green]")
     for r in result.reels:
@@ -625,6 +646,13 @@ def run_trip(cfg: ReelForgeConfig, dump: Path, output: Path, music: Path | None 
     if result.caption_path:
         console.print(f"   Caption, hashtags and song ideas: {result.caption_path}")
     return result
+
+
+def free_music_query(prompt: str) -> str:
+    """A short search for Openverse from Claude's music brief: "upbeat acoustic folk, warm…"
+    → "upbeat acoustic folk". Without a brief, something that suits most trips."""
+    words = re.findall(r"[A-Za-z][A-Za-z-]+", prompt.split(",")[0])
+    return " ".join(words[:3]).lower() or "upbeat travel"
 
 
 def caption_text(brief: TripBrief) -> str:
