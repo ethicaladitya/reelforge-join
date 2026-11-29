@@ -171,6 +171,8 @@ def _run_pipeline_thread(
             music=result.music,
             review=result.review,
             caption=result.caption_path.read_text() if result.caption_path else "",
+            music_credit=result.music_credit,
+            extra_outputs={f: p.name for f, p in result.extra_outputs.items()},
             finished_at=time.time(),
         )
 
@@ -499,6 +501,9 @@ UI_HTML = r"""<!DOCTYPE html>
   .rv-list { padding-left: 18px; font-size: 13.5px; line-height: 1.55; color: var(--text2); }
   #rv-caption { width: 100%; font: inherit; font-size: 13.5px; padding: 10px; border: 1px solid var(--border2); border-radius: 10px; background: var(--surface2); resize: vertical; }
   #rv-copy { margin-top: 8px; width: 100%; }
+  .extra-dl { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .extra-dl:empty { display: none; }
+  .extra-dl a { font-size: 12.5px; padding: 7px 10px; }
   .progress-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
   #progress-pct { font-size: 13px; font-weight: 700; color: var(--text2); font-variant-numeric: tabular-nums; }
   #stage-label { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
@@ -619,6 +624,14 @@ UI_HTML = r"""<!DOCTYPE html>
         <label class="toggle"><span>Claude review<small>Hook check and post caption</small></span><input type="checkbox" class="switch" id="s-review" checked/></label>
         <label class="toggle"><span>Hook title<small>Claude's hook line on screen</small></span><input type="checkbox" class="switch" id="s-hook-title" checked/></label>
         <label class="toggle"><span>B-roll<small>Stock cutaways (needs a Pexels key)</small></span><input type="checkbox" class="switch" id="s-broll" checked/></label>
+        <label class="toggle"><span>Sound effects<small>A pop on the title, whooshes into B-roll</small></span><input type="checkbox" class="switch" id="s-sfx" checked/></label>
+      </div>
+      <div class="setting-row" style="margin-top:16px">
+        <label>Also export for feed posts <span class="muted" style="font-weight:500">(captions refitted)</span></label>
+        <div class="chips">
+          <label class="chip"><input type="checkbox" name="fmt" value="4:5"><span>4:5 portrait</span></label>
+          <label class="chip"><input type="checkbox" name="fmt" value="1:1"><span>1:1 square</span></label>
+        </div>
       </div>
       <div class="setting-row" id="endcard-text-row" style="margin-top:16px">
         <label for="s-endcard-text">End card line <span class="muted" style="font-weight:500">(optional)</span></label>
@@ -651,6 +664,7 @@ UI_HTML = r"""<!DOCTYPE html>
         <a href="/library" class="btn">Library</a>
         <button class="btn" onclick="resetUI()">New reel</button>
       </div>
+      <div class="extra-dl" id="extra-dl"></div>
     </div>
 
     <div class="card" id="review-panel">
@@ -979,12 +993,14 @@ function buildConfigOverrides() {
     brand: { handle, end_card: endcardText ? { enabled: endcard, text: endcardText } : { enabled: endcard } },
     captions: { enabled: captions, model, highlight },
     music: { enabled: musicAuto },
+    sfx: { enabled: document.getElementById('s-sfx').checked },
     review: { enabled: review,
               hook_title: review && document.getElementById('s-hook-title').checked,
               broll: review && document.getElementById('s-broll').checked },
     zoom: { enabled: zoom },
     watermark: { enabled: watermark },
-    output: { fit: document.getElementById('s-fit').value }
+    output: { fit: document.getElementById('s-fit').value,
+              extra_formats: [...document.querySelectorAll('input[name=fmt]:checked')].map(c => c.value) }
   };
   if (transition) overrides.transitions = { type: transition };
   return overrides;
@@ -1050,6 +1066,7 @@ function handleUpdate(data) {
     if (data.output) {
       onRenderDone(data.output);
       showReview(data);
+      showExtras(data.extra_outputs || {});
     } else {
       appendLog('Render complete but output path missing.', 'error');
     }
@@ -1149,6 +1166,17 @@ function showReview(data) {
   document.getElementById('rv-caption').value = data.caption || '';
   document.getElementById('rv-caption-wrap').style.display = data.caption ? '' : 'none';
   panel.classList.add('visible');
+}
+
+function showExtras(extras) {
+  const box = document.getElementById('extra-dl');
+  box.replaceChildren();
+  for (const [fmt, name] of Object.entries(extras)) {
+    const a = document.createElement('a');
+    a.className = 'btn'; a.href = `/api/output/${encodeURIComponent(name)}`; a.download = name;
+    a.textContent = `Download ${fmt}`;
+    box.appendChild(a);
+  }
 }
 
 function copyCaption() {
@@ -1476,6 +1504,8 @@ class RenderPayload(BaseModel):
     review: bool | None = None      # review.enabled: Claude's hook check and post caption
     hook_title: bool | None = None  # review.hook_title: Claude's hook line on screen
     broll: bool | None = None       # review.broll: Pexels cutaways
+    sfx: bool | None = None         # sfx.enabled: synthesized sound accents
+    formats: list[str] | None = None  # output.extra_formats: "4:5", "1:1"
 
     def overrides(self) -> dict[str, Any]:
         """`config` with the top-level shortcuts folded in."""
@@ -1486,6 +1516,10 @@ class RenderPayload(BaseModel):
             cfg.setdefault("brand", {}).setdefault("end_card", {})["enabled"] = self.end_card
         if self.auto_music is not None:
             cfg.setdefault("music", {})["enabled"] = self.auto_music
+        if self.sfx is not None:
+            cfg.setdefault("sfx", {})["enabled"] = self.sfx
+        if self.formats is not None:
+            cfg.setdefault("output", {})["extra_formats"] = self.formats
         for key in ("review", "hook_title", "broll"):
             value = getattr(self, key)
             if value is not None:
@@ -1746,7 +1780,8 @@ async def delete_output(filename: str, request: Request) -> dict[str, str]:
         raise HTTPException(status_code=404, detail="File not found")
     path.unlink()
     for side in (f"{path.stem}_review.json", f"{path.stem}_caption.txt",
-                 f"{path.stem}_script.json"):
+                 f"{path.stem}_script.json", f"{path.stem}_credits.txt",
+                 f"{path.stem}_4x5.mp4", f"{path.stem}_1x1.mp4"):
         (path.parent / side).unlink(missing_ok=True)
     return {"deleted": filename}
 
@@ -2569,7 +2604,8 @@ def _run_script_thread(jid: str, plan_data: dict[str, Any], output: Path,
         _update_job(jid, status="done", progress=100, stage="Complete", finished_at=time.time(),
                     output=str(result.reel.output_path),
                     total_duration=result.reel.total_duration, music=result.reel.music,
-                    caption=result.caption_path.read_text())
+                    caption=result.caption_path.read_text(),
+                    extra_outputs={f: p.name for f, p in result.reel.extra_outputs.items()})
     except ReelForgeError as exc:
         _update_job(jid, status="error", error=str(exc), finished_at=time.time())
     except Exception as exc:
@@ -2628,6 +2664,8 @@ class ScriptRenderPayload(BaseModel):
     captions: bool = True
     end_card: bool = True
     auto_music: bool = True
+    sfx: bool = True
+    formats: list[str] = []          # extra exports: "4:5", "1:1"
     handle: str = ""
     label: str = ""
 
@@ -2661,6 +2699,8 @@ async def start_script(request: Request, payload: ScriptRenderPayload) -> dict[s
         "captions": {"enabled": payload.captions},
         "brand": {"end_card": {"enabled": payload.end_card}},
         "music": {"enabled": payload.auto_music},
+        "sfx": {"enabled": payload.sfx},
+        "output": {"extra_formats": payload.formats},
     }
     if payload.handle.strip():
         overrides["brand"]["handle"] = payload.handle.strip()

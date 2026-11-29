@@ -123,6 +123,7 @@
         <a class="btn btn-primary" id="download">Download</a>
         <a class="btn" href="/library">Publish from Library</a>
       </div>
+      <div class="result-actions" id="extras" style="margin-top:-8px"></div>
       <h2>Caption</h2>
       <textarea id="caption" readonly></textarea>
       <button class="btn" id="copy">Copy caption</button>
@@ -159,8 +160,19 @@
         <input id="endcard" type="checkbox" class="switch" checked>
       </div>
       <div class="row">
-        <label class="name" for="music">Music<span class="hint">A bed ducked under the voice</span></label>
+        <label class="name" for="music">Music<span class="hint">Free, credited in the caption</span></label>
         <input id="music" type="checkbox" class="switch" checked>
+      </div>
+      <div class="row">
+        <label class="name" for="sfx">Sound effects<span class="hint">Soft whooshes on beat changes</span></label>
+        <input id="sfx" type="checkbox" class="switch" checked>
+      </div>
+      <div class="row">
+        <label class="name">Also export</label>
+        <div class="chips">
+          <label class="chip"><input type="checkbox" name="fmt" value="4:5"><span>4:5</span></label>
+          <label class="chip"><input type="checkbox" name="fmt" value="1:1"><span>1:1</span></label>
+        </div>
       </div>
       <p class="hint" style="margin-top:8px">Stock footage needs a Pexels key on the server; without it each beat gets a moving colour background with its key phrase.</p>
     </div>
@@ -288,7 +300,8 @@ $('go').addEventListener('click', async () => {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({plan, voice: $('voice').value, style: $('style').value,
         handle: $('handle').value, captions: $('captions').checked,
-        end_card: $('endcard').checked, auto_music: $('music').checked,
+        end_card: $('endcard').checked, auto_music: $('music').checked, sfx: $('sfx').checked,
+        formats: [...document.querySelectorAll('input[name=fmt]:checked')].map(c => c.value),
         label: plan.title || 'Script reel'})
     }));
     watch(job_id);
@@ -320,6 +333,11 @@ function watch(id) {
       $('download').href = `/api/output/${name}`;
       $('download').download = name;
       $('caption').value = d.caption || '';
+      $('extras').replaceChildren(...Object.entries(d.extra_outputs || {}).map(([fmt, n]) => {
+        const a = document.createElement('a');
+        a.className = 'btn'; a.href = `/api/output/${encodeURIComponent(n)}`; a.download = n;
+        a.textContent = `Download ${fmt}`; return a;
+      }));
       $('status').style.display = 'none';
       $('results').style.display = 'block';
       $('go').disabled = false; $('go').textContent = 'Make it again';

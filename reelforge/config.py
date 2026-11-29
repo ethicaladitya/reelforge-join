@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 # ---------------------------------------------------------------------------
 
 MUSIC_ENGINES = ("none", "acestep", "lyria")
+EXTRA_FORMATS = {"4:5": (4, 5), "1:1": (1, 1)}  # cropped from the 9:16 edit, captions refitted
 
 
 class FontConfig(BaseModel):
@@ -45,7 +46,8 @@ class CaptionConfig(BaseModel):
     box: bool = False            # draw a translucent box behind each caption
     box_color: str = "#000000"
     box_opacity: float = 0.55
-    animation: str = "none"      # none | pop | fade
+    animation: str = "none"      # none | pop | fade: how each caption page enters
+    active_word: bool = True     # the word being spoken takes the highlight colour
     fonts_dir: str = "assets/fonts"  # drop .ttf/.otf files here to use them by family name
 
     @field_validator("animation")
@@ -58,17 +60,19 @@ class CaptionConfig(BaseModel):
 
 
 class MusicConfig(BaseModel):
-    enabled: bool = True     # a bed under every reel: your song, else the library, else generated
+    enabled: bool = True     # a bed under every reel: your song, the library, free music, generated
     path: str | None = None  # a specific song (the upload, or --music)
     library: str = "assets/music"  # drop royalty-free tracks here; one is picked per reel
-    generate: str = "lyria"  # none | acestep | lyria: make a bed when there's no song or library
+    free: bool = True        # else a CC0 / CC BY instrumental from Openverse (credited)
+    mood: str = "chill"      # Openverse search word: chill, upbeat, ambient, electronic, acoustic…
+    generate: str = "none"   # none | acestep | lyria: only if the steps above found nothing
     prompt: str = (
         "minimal modern instrumental bed for a spoken social video, soft muted drums, warm keys, "
         "round subtle bass, steady and unobtrusive, no lead melody"
     )
     bpm: int = 92
     level: float = -24.0     # music loudness in LUFS before ducking (voice sits at audio.loudness_target)
-    duck_db: float = 10.0    # how far the music dips while someone speaks
+    duck_db: float = 8.0     # how far the music dips while someone speaks
     fade_in: float = 0.5
     fade_out: float = 1.5
 
@@ -78,6 +82,12 @@ class MusicConfig(BaseModel):
         if v not in MUSIC_ENGINES:
             raise ValueError(f"music.generate must be one of {MUSIC_ENGINES}")
         return v
+
+
+class SfxConfig(BaseModel):
+    enabled: bool = True     # synthesized accents: a pop on the hook title, whooshes into cutaways
+    on_cuts: bool = False    # also a soft whoosh on every other cut (Script mode turns this on)
+    level: float = 0.5       # 0-1; 0.5 sits well under the voice
 
 
 class ZoomConfig(BaseModel):
@@ -159,6 +169,15 @@ class OutputConfig(BaseModel):
     maxrate: str = "12M"     # caps bitrate spikes; Instagram/TikTok/Shorts re-encode above this anyway
     bufsize: str = "24M"
     fit: str = "crop"  # pad | crop | blur — how non-vertical clips fill the 9:16 frame
+    extra_formats: list[str] = Field(default_factory=list)  # also export "4:5" and/or "1:1"
+
+    @field_validator("extra_formats")
+    @classmethod
+    def validate_formats(cls, v: list[str]) -> list[str]:
+        bad = [f for f in v if f not in EXTRA_FORMATS]
+        if bad:
+            raise ValueError(f"output.extra_formats: {bad} not in {list(EXTRA_FORMATS)}")
+        return list(dict.fromkeys(v))
 
     @field_validator("fit")
     @classmethod
@@ -252,6 +271,7 @@ class ReelForgeConfig(BaseModel):
     output: OutputConfig = Field(default_factory=OutputConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
+    sfx: SfxConfig = Field(default_factory=SfxConfig)
     clips: ClipsConfig = Field(default_factory=ClipsConfig)
     trip: TripConfig = Field(default_factory=TripConfig)
 

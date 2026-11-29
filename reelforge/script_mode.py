@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from . import broll, claude
 from .config import ReelForgeConfig
-from .end_card import _find_system_font
+from .end_card import _find_system_font, _wrap
 from .exceptions import ReelForgeError
 from .ffmpeg_utils import INTERMEDIATE_ARGS, probe, run_ffmpeg
 from .logger import StepLogger
@@ -65,6 +65,8 @@ class ScriptPlan(BaseModel):
     music_prompt: str = Field(description="Brief for an instrumental bed: genre, mood, "
                                           "instruments, energy. No artist or song names.")
     bpm: int = Field(description="Music tempo, 80-130")
+    music_mood: str = Field(default="chill", description="One word to search free music by: "
+                            "chill, upbeat, ambient, electronic, acoustic, cinematic or corporate")
 
     @property
     def script(self) -> str:
@@ -88,13 +90,15 @@ question. Never open with "hey", "hi", "welcome", "today" or "in this video".
 next launch". No "smash that like button".
 
 Rules: write for the ear, not the page. Sentences of 5-12 words. Plain words, real numbers, no \
-filler, no hype words like "game-changer". Stick to what the source supports; don't invent \
-statistics.
+filler, no hype words like "game-changer". Stick to what the source supports; never invent \
+statistics or claims. Re-hook every 3-5 seconds (a turn, a number, a "here's the catch"), and put \
+the single strongest moment about two thirds of the way in, not at the start or the very end.
 
 First write five hooks, one of each type (question, stat, contrarian, story, direct), and pick \
 the strongest. Then write the script as beats of 1-2 sentences (about 2-4 seconds each), \
 starting with the chosen hook. For each beat give a stock-footage search that shows what's \
-being said, and optionally a key phrase of at most 4 words for the screen.
+being said, and optionally a key phrase of at most 4 words for the screen (only on the beats \
+that carry a number or the main point; leave most empty).
 
 Also write an on-screen title (at most 6 words) that sharpens the hook, the post caption, \
 5-8 hashtags, and a brief for an instrumental music bed that fits."""
@@ -251,6 +255,9 @@ def render_plan(plan: ScriptPlan, cfg: ReelForgeConfig, output: Path, *, voice_e
     cfg.transitions.type = "none"
     cfg.review.enabled = False
     cfg.zoom.punch_in = 1.0
+    cfg.sfx.on_cuts = True  # a soft whoosh on every other beat change
+    if plan.music_mood.strip():
+        cfg.music.mood = plan.music_mood.strip().split()[0].lower()
     if plan.music_prompt:
         cfg.music.prompt = f"{plan.music_prompt}, instrumental bed under a voiceover"
         cfg.music.bpm = min(max(plan.bpm, 80), 130)
@@ -276,8 +283,10 @@ def render_plan(plan: ScriptPlan, cfg: ReelForgeConfig, output: Path, *, voice_e
                             base_dir=base_dir, verbose=verbose, hook_title=plan.title).run()
 
     caption_path = output.with_name(f"{output.stem}_caption.txt")
-    caption_path.write_text(
-        f"{plan.post_caption}\n\n{' '.join('#' + h.lstrip('#') for h in plan.hashtags)}\n", encoding="utf-8")
+    caption = f"{plan.post_caption}\n\n{' '.join('#' + h.lstrip('#') for h in plan.hashtags)}\n"
+    if reel.music_credit:  # CC BY needs the credit where the reel is posted
+        caption += f"\n{reel.music_credit}\n"
+    caption_path.write_text(caption, encoding="utf-8")
     script_path = output.with_name(f"{output.stem}_script.json")
     script_path.write_text(json.dumps(plan.model_dump(), indent=2, ensure_ascii=False))
     return ScriptResult(reel=reel, plan=plan, caption_path=caption_path, script_path=script_path)
@@ -305,12 +314,18 @@ def _gradient(phrase: str, i: int, seconds: float, cfg: ReelForgeConfig, tmp: Pa
     vf = [f"fps={o.fps}", "format=yuv420p"]
     font = _find_system_font()
     if phrase.strip() and font:
-        tf = tmp / f"phrase_{i:02d}.txt"
-        tf.write_text(phrase.strip().upper(), encoding="utf-8")
+        # Wrap to two balanced lines and size the type so the longest line fits with margins.
+        lines = _wrap(" ".join(phrase.split()[:6]).upper(), 14)[:2]
+        longest = max(len(line) for line in lines)
+        size = int(min(o.width * 0.085, o.width * 0.82 / (longest * 0.62)))
         safe_font = font.replace("\\", "/").replace(":", "\\:")
-        vf.append(f"drawtext=fontfile='{safe_font}':textfile='{tf}':expansion=none:"
-                  f"fontsize={int(o.width * 0.085)}:fontcolor=white:x=(w-text_w)/2:y=h*0.36:"
-                  f"shadowcolor=black@0.5:shadowy=4:alpha='min(t/0.25,1)'")
+        for j, line in enumerate(lines):
+            tf = tmp / f"phrase_{i:02d}_{j}.txt"
+            tf.write_text(line, encoding="utf-8")
+            y = f"h*0.34+{j * int(size * 1.15)}"
+            vf.append(f"drawtext=fontfile='{safe_font}':textfile='{tf}':expansion=none:"
+                      f"fontsize={size}:fontcolor=white:x=(w-text_w)/2:y={y}:"
+                      f"shadowcolor=black@0.5:shadowy=4:alpha='min(t/0.25,1)'")
     out = tmp / f"visual_{i:02d}.mkv"
     run_ffmpeg(["-f", "lavfi", "-i",
                 f"gradients=s={o.width}x{o.height}:c0={c0}:c1={c1}:speed=0.008:"

@@ -1,4 +1,4 @@
-"""Choose the music bed for a talking-head reel: your song, a library track, or a generated one."""
+"""Choose the music bed: your song, a library track, a free Openverse track, or a generated one."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 from .config import MusicConfig
+from .free_music import FreeTrack, find_track
 from .music_gen import _ACESTEP_DIR, MusicGenError, generate_music
 
 log = logging.getLogger("reelforge")
@@ -44,6 +45,12 @@ class MusicBed:
         self._future: Future[Path] | None = None
         self._pool: ThreadPoolExecutor | None = None
         self.source = "none"
+        self.free_track: FreeTrack | None = None  # set when the bed came from Openverse
+
+    @property
+    def credit(self) -> str:
+        """Attribution to publish with the reel, or empty."""
+        return self.free_track.credit if self.free_track else ""
 
     def start(self, seconds: float, out_dir: Path) -> None:
         if self.song:
@@ -60,15 +67,28 @@ class MusicBed:
             self.source = f"library ({self.song.name})"
             return
         engine = self.cfg.generate
-        if engine == "none" or not can_generate(engine):
-            log.info("No music: no song uploaded, %s is empty and %s isn't set up",
-                     self.cfg.library, engine)
+        can_gen = engine != "none" and can_generate(engine)
+        if not self.cfg.free and not can_gen:
+            log.info("No music: no song uploaded, %s is empty, free music is off and no "
+                     "generator is set up", self.cfg.library)
             return
-        self.source = f"generated ({engine})"
-        log.info("Generating a %d BPM music bed with %s in the background", self.cfg.bpm, engine)
+        self.source = "free (Openverse)" if self.cfg.free else f"generated ({engine})"
         self._pool = ThreadPoolExecutor(max_workers=1)
-        self._future = self._pool.submit(
-            generate_music, engine, self.cfg.prompt, self.cfg.bpm, seconds + 2, out_dir)
+        self._future = self._pool.submit(self._fetch, seconds, out_dir, can_gen)
+
+    def _fetch(self, seconds: float, out_dir: Path, can_gen: bool) -> Path:
+        """Runs in the background: Openverse first, then the generator if that found nothing."""
+        if self.cfg.free:
+            track = find_track(self.cfg.mood, seconds, out_dir)
+            if track:
+                self.free_track = track
+                return track.path
+        if not can_gen:
+            raise MusicGenError("Openverse found nothing and no generator is set up")
+        self.source = f"generated ({self.cfg.generate})"
+        log.info("Generating a %d BPM music bed with %s", self.cfg.bpm, self.cfg.generate)
+        return generate_music(self.cfg.generate, self.cfg.prompt, self.cfg.bpm, seconds + 2,
+                              out_dir)
 
     def result(self) -> Path | None:
         """The bed to mix, or None (waits for generation if it's still running)."""

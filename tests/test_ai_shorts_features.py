@@ -126,7 +126,7 @@ def test_composite_overlays_cutaways_under_the_text(tmp_path: Path,
     p = ReelPipeline(cfg, base_dir=tmp_path)
     clips = [ClipMeta(tmp_path / f"c{i}.mkv", 5.0, [(0.0, 5.0)]) for i in range(2)]
     cut = broll.Cutaway(start=3.0, end=5.0, query="servers", path=tmp_path / "b.mkv")
-    p._composite(clips, tmp_path / "cap.ass", tmp_path, tmp_path / "title.ass", [cut])
+    p._composite(clips, {"9:16": [tmp_path / "cap.ass", tmp_path / "title.ass"]}, tmp_path, [cut])
     args = calls[0]
     graph = args[args.index("-filter_complex") + 1]
     assert str(cut.path) in args

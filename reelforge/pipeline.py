@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
@@ -22,7 +22,7 @@ from .broll import Cutaway, fetch_cutaways
 from .broll import available as broll_available
 from .captions import CaptionBlock, build_caption_blocks, generate_ass
 from .clip_discovery import discover_clips
-from .config import ReelForgeConfig
+from .config import EXTRA_FORMATS, ReelForgeConfig
 from .end_card import render_end_card
 from .exceptions import RenderError
 from .ffmpeg_utils import (
@@ -41,6 +41,7 @@ from .logger import StepLogger, console
 from .look import build_look_filter
 from .music_bed import MusicBed
 from .reel_ai import ReviewResult, review_reel, write_outputs
+from .sfx import Accent, plan_accents, render_track
 from .silence import compute_keep_segments
 from .transcriber import Transcript, Word, transcribe
 from .transitions import build_audio_crossfade, build_xfade_filter
@@ -49,6 +50,7 @@ from .zoom import build_zoom_filter, punch_in_filter
 
 log = logging.getLogger("reelforge")
 
+MAIN = "9:16"
 JOIN_FADE = 0.012  # seconds of audio fade at each jump cut, so cuts don't click
 
 
@@ -75,6 +77,8 @@ class PipelineResult:
     music: str = "none"
     review: dict | None = None        # hook check, Claude's notes, post copy (reel_ai.ReviewResult)
     caption_path: Path | None = None  # ready-to-paste post caption + hashtags
+    music_credit: str = ""            # attribution for a free (Openverse) track
+    extra_outputs: dict[str, Path] = field(default_factory=dict)  # "4:5" / "1:1" → file
 
 
 # ---------------------------------------------------------------------------
@@ -150,28 +154,59 @@ class ReelPipeline:
                     if ec:
                         clips.append(ec)
 
-            ass_path: Path | None = None
-            if captions_on:
-                with StepLogger("Write captions", log):
-                    ass_path = self._write_captions(clips, tmp)
-            title_ass = None
-            if self.hook_title:
-                title_ass = self._hook_title(self.hook_title, tmp)
-            elif review and review.review and self.cfg.review.hook_title:
-                title_ass = self._hook_title(review.review.hook_title, tmp)
+            title = self.hook_title or (
+                review.review.hook_title
+                if review and review.review and self.cfg.review.hook_title else "")
+            # Text is drawn per format, so captions and the title sit right in 4:5 and 1:1 too.
+            texts: dict[str, list[Path]] = {}
+            for fmt, (w, h) in self._formats().items():
+                tag = fmt.replace(":", "x")
+                paths: list[Path] = []
+                if captions_on:
+                    with StepLogger("Write captions", log) if fmt == MAIN else _quiet():
+                        cap = self._write_captions(clips, tmp, w, h, tag)
+                    paths += [cap] if cap else []
+                if title.strip():
+                    hook = self._hook_title(title, tmp, w, h, tag)
+                    paths += [hook] if hook else []
+                texts[fmt] = paths
+
+            starts = self._timeline_starts(clips)
+            cut_times = starts[1:-1] if end_card_on else starts[1:]
+            accents = plan_accents(title=bool(title.strip()) and self.cfg.sfx.enabled,
+                                   cutaway_starts=[c.start for c in cutaways],
+                                   cut_times=cut_times, on_cuts=self.cfg.sfx.on_cuts)
+            if not self.cfg.sfx.enabled:
+                accents = []
 
             with StepLogger("Composite & export", log):
-                video, voice = self._composite(clips, ass_path, tmp, title_ass, cutaways)
+                videos, voice = self._composite(clips, texts, tmp, cutaways)
 
             with StepLogger("Mix music & master", log):
-                final = self._mix_and_master(video, voice, tmp)
+                final = self._mix_and_master(videos[MAIN], voice, tmp, accents)
 
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(final, self.output_path)
+            extra_outputs = {}
+            for fmt, video in videos.items():
+                if fmt != MAIN:
+                    dest = self.output_path.with_name(
+                        f"{self.output_path.stem}_{fmt.replace(':', 'x')}.mp4")
+                    run_ffmpeg(["-i", str(video), "-i", str(final), "-map", "0:v", "-map", "1:a",
+                                "-c", "copy", "-movflags", "+faststart", str(dest)],
+                               description=f"Export {fmt}", verbose=self.verbose)
+                    extra_outputs[fmt] = dest
             total_dur = probe(self.output_path).duration
             caption_path = None
             if review:
                 _, caption_path = write_outputs(review, self.output_path)
+            credit = self.music.credit
+            if credit:
+                self.output_path.with_name(f"{self.output_path.stem}_credits.txt").write_text(
+                    credit + "\n", encoding="utf-8")
+                if caption_path:  # CC BY needs the credit where the reel is posted
+                    caption_path.write_text(caption_path.read_text() + f"\n{credit}\n",
+                                            encoding="utf-8")
 
         word_count = sum(len(c.transcript.all_words) for c in clips if c.transcript is not None)
         console.print(f"\n[bold green]✔ Reel rendered:[/bold green] {self.output_path}")
@@ -187,6 +222,8 @@ class ReelPipeline:
             music=self.music.source,
             review=review.to_dict() if review else None,
             caption_path=caption_path,
+            music_credit=credit,
+            extra_outputs=extra_outputs,
         )
 
     # ------------------------------------------------------------------
@@ -286,6 +323,15 @@ class ReelPipeline:
             t += c.trimmed_duration - overlap
         return starts
 
+    def _formats(self) -> dict[str, tuple[int, int]]:
+        """Output sizes: the main 9:16 frame, plus any extra formats (same width)."""
+        o = self.cfg.output
+        sizes = {MAIN: (o.width, o.height)}
+        for fmt in o.extra_formats:
+            a, b = EXTRA_FORMATS[fmt]
+            sizes[fmt] = (o.width, int(o.width * b / a) // 2 * 2)
+        return sizes
+
     def _review(self, clips: list[ClipMeta]) -> ReviewResult:
         """Hook/pacing check and post copy; asks for B-roll picks when Pexels is set up."""
         spoken = [c.transcript for c in clips if c.transcript is not None]
@@ -295,25 +341,29 @@ class ReelPipeline:
             log.info("No B-roll: set PEXELS_API_KEY (free at pexels.com/api) to enable it")
         return review_reel(spoken, duration, broll=n)
 
-    def _hook_title(self, text: str, tmp: Path) -> Path | None:
-        """ASS file with the hook line over the first ~2.6 s, high in the frame on a soft card."""
+    def _hook_title(self, text: str, tmp: Path, width: int = 0, height: int = 0,
+                    tag: str = "9x16") -> Path | None:
+        """ASS file with the hook line over the first ~2.6 s, high in the frame on a soft card,
+        springing in."""
         clean = text.replace("{", "(").replace("}", ")").strip()
         if not clean:
             return None
         cap = self.cfg.captions.model_copy(deep=True)
-        cap.position, cap.animation, cap.highlight.enabled = 0.24, "fade", False
+        cap.position, cap.animation, cap.highlight.enabled = 0.24, "pop", False
+        cap.active_word = False
         cap.font.size = int(cap.font.size * 1.1)
         cap.box, cap.box_color, cap.box_opacity = True, "#101014", 0.6
         cap.uppercase = False
         block = CaptionBlock(words=[Word(w, 0.1, 2.7) for w in clean.split()], start=0.1, end=2.7)
-        path = tmp / "hook_title.ass"
-        generate_ass([block], cap, path, self.cfg.output.width, self.cfg.output.height)
+        path = tmp / f"hook_title_{tag}.ass"
+        generate_ass([block], cap, path, width or self.cfg.output.width,
+                     height or self.cfg.output.height)
         return path
 
     def _end_card(self, last_clip: Path, tmp: Path) -> ClipMeta | None:
         frame = tmp / "last_frame.png"
         try:
-            run_ffmpeg(["-sseof", "-0.1", "-i", str(last_clip), "-frames:v", "1", str(frame)],
+            run_ffmpeg(["-sseof", "-0.5", "-i", str(last_clip), "-frames:v", "1", str(frame)],
                        description="Grab last frame", verbose=self.verbose)
         except RenderError:
             frame = None  # type: ignore[assignment]
@@ -325,24 +375,27 @@ class ReelPipeline:
         d = self.cfg.brand.end_card.duration
         return ClipMeta(path=ec_path, duration=d, segments=[(0.0, d)])
 
-    def _write_captions(self, clips: list[ClipMeta], tmp: Path) -> Path | None:
+    def _write_captions(self, clips: list[ClipMeta], tmp: Path, width: int = 0, height: int = 0,
+                        tag: str = "9x16") -> Path | None:
         segments = [s for c in clips if c.transcript is not None for s in c.transcript.segments]
         blocks = build_caption_blocks(Transcript(segments=segments), self.cfg.captions)
         if not blocks:
             log.warning("No speech found — no captions")
             return None
-        ass_path = tmp / "captions.ass"
-        generate_ass(blocks, self.cfg.captions, ass_path, self.cfg.output.width,
-                     self.cfg.output.height)
+        ass_path = tmp / f"captions_{tag}.ass"
+        generate_ass(blocks, self.cfg.captions, ass_path, width or self.cfg.output.width,
+                     height or self.cfg.output.height)
         return ass_path
 
-    def _composite(self, clips: list[ClipMeta], ass_path: Path | None, tmp: Path,
-                   title_ass: Path | None = None,
-                   cutaways: list[Cutaway] | None = None) -> tuple[Path, Path]:
-        """One pass: join the clips (hard cuts or transitions), drift, captions and overlays,
-        exported with the final video settings. The voice track goes to a WAV for mastering."""
+    def _composite(self, clips: list[ClipMeta], texts: dict[str, list[Path]], tmp: Path,
+                   cutaways: list[Cutaway] | None = None) -> tuple[dict[str, Path], Path]:
+        """One pass: join the clips (hard cuts or transitions), drift, cutaways, then per output
+        format a crop, its captions/title and the overlays, exported with the final video
+        settings. *texts* maps each format ("9:16", "4:5", "1:1") to its ASS files. The voice
+        track goes to a WAV for mastering."""
         o = self.cfg.output
         n = len(clips)
+        cutaways = cutaways or []
         durations = [c.trimmed_duration for c in clips]
         inputs: list[str] = []
         for c in clips:
@@ -362,60 +415,81 @@ class ReelPipeline:
         parts.append(f"[vcat]{zoom}[vz]")
         # Cutaways sit over the speaker (the voice carries on); text goes on top of them.
         base = "vz"
-        for k, c in enumerate(cutaways or []):
-            idx = n + k
+        for k, c in enumerate(cutaways):
             inputs += ["-i", str(c.path)]
-            parts.append(f"[{idx}:v]setpts=PTS-STARTPTS+{c.start:.3f}/TB[b{k}]")
+            parts.append(f"[{n + k}:v]setpts=PTS-STARTPTS+{c.start:.3f}/TB[b{k}]")
             parts.append(f"[{base}][b{k}]overlay=eof_action=pass:"
                          f"enable='between(t,{c.start:.3f},{c.end:.3f})'[bo{k}]")
             base = f"bo{k}"
-        chain = []
+
+        sizes = self._formats()
+        formats = list(sizes)
+        if len(formats) > 1:
+            parts.append(f"[{base}]split={len(formats)}" + "".join(f"[f{k}]" for k in range(len(formats))))
+            heads = [f"f{k}" for k in range(len(formats))]
+        else:
+            heads = [base]
         fonts_dir = self.base_dir / self.cfg.captions.fonts_dir
-        for path in (ass_path, title_ass):
-            if path:
+        next_input = n + len(cutaways)
+        extra: list[str] = []
+        outputs: list[str] = []
+        videos: dict[str, Path] = {}
+        for k, fmt in enumerate(formats):
+            w, h = sizes[fmt]
+            chain = []
+            if (w, h) != (o.width, o.height):
+                # Faces sit a little above centre in talking-head framing.
+                chain.append(f"crop={w}:{h}:(iw-{w})/2:(ih-{h})*0.42")
+            for path in texts.get(fmt, []):
                 ass = f"ass=filename='{path}'"
                 if fonts_dir.is_dir():
                     ass += f":fontsdir='{fonts_dir}'"
                 chain.append(ass)
-        parts.append(f"[{base}]{','.join(chain) or 'null'}[vfx]")
+            parts.append(f"[{heads[k]}]{','.join(chain) or 'null'}[t{k}]")
+            label, more = self._overlays(f"t{k}", next_input, parts, suffix=str(k))
+            next_input += len(more) // 2
+            extra += more
+            parts.append(f"[{label}]format=yuv420p,setparams=range=tv:color_primaries=bt709:"
+                         f"color_trc=bt709:colorspace=bt709[vout{k}]")
+            videos[fmt] = tmp / f"video_{fmt.replace(':', 'x')}.mp4"
+            outputs += ["-map", f"[vout{k}]", "-an", *export_video_args(o), str(videos[fmt])]
 
-        label, extra = self._overlays("vfx", n + len(cutaways or []), parts)
-        parts.append(f"[{label}]format=yuv420p,setparams=range=tv:color_primaries=bt709:"
-                     f"color_trc=bt709:colorspace=bt709[vout]")
-
-        video = tmp / "video.mp4"
         voice = tmp / "voice.wav"
         run_ffmpeg(
-            inputs + extra + [
-                "-filter_complex", ";".join(parts),
-                "-map", "[vout]", "-an", *export_video_args(o), str(video),
+            inputs + extra + ["-filter_complex", ";".join(parts)] + outputs + [
                 "-map", "[acat]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(voice),
             ],
             description="Composite & export",
             verbose=self.verbose,
         )
-        return video, voice
+        return videos, voice
 
-    def _overlays(self, label: str, first_input: int, parts: list[str]) -> tuple[str, list[str]]:
+    def _overlays(self, label: str, first_input: int, parts: list[str],
+                  suffix: str = "") -> tuple[str, list[str]]:
         """Add watermark/logo overlay chains to *parts*; return the output label and inputs."""
         extra: list[str] = []
         wm = watermark_filter_inputs(self.cfg.watermark, self.base_dir)
         if wm:
             wm_inputs, chain = wm
             idx = first_input + len(extra) // 2
-            parts.append(chain.replace("[wm_in]", f"[{idx}:v]").replace("[base]", f"[{label}]"))
+            parts.append(chain.replace("[wm_in]", f"[{idx}:v]").replace("[base]", f"[{label}]")
+                         .replace("[wm]", f"[wm{suffix}]")
+                         .replace("[with_wm]", f"[with_wm{suffix}]"))
             extra += wm_inputs
-            label = "with_wm"
+            label = f"with_wm{suffix}"
         logo = logo_filter_inputs(self.cfg.logo, self.base_dir, self.cfg.output.width)
         if logo:
             logo_inputs, chain = logo
             idx = first_input + len(extra) // 2
-            parts.append(chain.replace("[logo_in]", f"[{idx}:v]").replace("[prev]", f"[{label}]"))
+            parts.append(chain.replace("[logo_in]", f"[{idx}:v]").replace("[prev]", f"[{label}]")
+                         .replace("[logo]", f"[logo{suffix}]")
+                         .replace("[with_logo]", f"[with_logo{suffix}]"))
             extra += logo_inputs
-            label = "with_logo"
+            label = f"with_logo{suffix}"
         return label, extra
 
-    def _mix_and_master(self, video: Path, voice: Path, tmp: Path) -> Path:
+    def _mix_and_master(self, video: Path, voice: Path, tmp: Path,
+                        accents: list[Accent] | None = None) -> Path:
         """Mix the ducked music bed under the voice, measure, and master to the loudness target
         (two-pass loudnorm, linear gain). Muxes with the exported video stream copied."""
         total = probe(video).duration
@@ -423,7 +497,13 @@ class ReelPipeline:
         audio_inputs = ["-i", str(voice)]
         if music:
             audio_inputs += ["-stream_loop", "-1", "-i", str(music)]
-        mix = build_mix_graph(total, self.cfg.music, music is not None)
+        sfx = render_track(accents or [], total, tmp / "sfx.wav", self.cfg.sfx.level)
+        sfx_input = None
+        if sfx:
+            sfx_input = f"{len(audio_inputs) // 2 if not music else 2}:a"
+            audio_inputs += ["-i", str(sfx)]
+            log.info("Sound accents: %s", ", ".join(f"{a.kind} @ {a.at:.1f}s" for a in accents or []))
+        mix = build_mix_graph(total, self.cfg.music, music is not None, sfx_input)
 
         stats = measure_loudness(
             audio_inputs + ["-filter_complex", f"{mix};{master_filter(self.cfg.audio)}",
@@ -431,7 +511,7 @@ class ReelPipeline:
         log.info("Mix measured %.1f LUFS, %.1f dBTP → mastering to %.1f LUFS",
                  stats["input_i"], stats["input_tp"], self.cfg.audio.loudness_target)
 
-        video_idx = 2 if music else 1
+        video_idx = (2 if music else 1) + (1 if sfx else 0)
         output = tmp / "final.mp4"
         run_ffmpeg(
             audio_inputs + ["-i", str(video),
@@ -443,3 +523,13 @@ class ReelPipeline:
             verbose=self.verbose,
         )
         return output
+
+
+class _quiet:
+    """A no-op stand-in for StepLogger, so a step is logged once, not once per format."""
+
+    def __enter__(self) -> _quiet:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass

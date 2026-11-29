@@ -99,7 +99,7 @@ def test_ass_styling_options(tmp_path: Path) -> None:
     dialogue = content.split("Dialogue:")[1]
     assert "SAVE" in dialogue and "NOW" in dialogue
     assert "\\c&H0000D4FF}₹5000" in dialogue      # number highlighted
-    assert dialogue.split(",", 9)[9].startswith("{\\fscx70")  # pop animation
+    assert dialogue.split(",", 9)[9].startswith("{\\fscx86")  # pop animation
     style = content.split("Style: Default,")[1].split("\n")[0].split(",")
     assert style[14] == "3"                         # BorderStyle box
     assert style[4].startswith("&H80")              # box at 50% opacity

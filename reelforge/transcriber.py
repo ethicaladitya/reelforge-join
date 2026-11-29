@@ -39,7 +39,7 @@ class Transcript:
             words.extend(seg.words)
         return words
 
-    def offset(self, seconds: float) -> "Transcript":
+    def offset(self, seconds: float) -> Transcript:
         """Return a new Transcript with all timestamps shifted by *seconds*."""
         new_segs: list[Segment] = []
         for seg in self.segments:
@@ -53,6 +53,9 @@ class Transcript:
         return Transcript(new_segs)
 
 
+_MODELS: dict[str, object] = {}  # loaded once per process, reused for every clip
+
+
 def transcribe(path: Path, cfg: CaptionConfig) -> Transcript:
     """Transcribe *path* using faster-whisper; return word-level Transcript."""
     try:
@@ -63,11 +66,14 @@ def transcribe(path: Path, cfg: CaptionConfig) -> Transcript:
             "  Run: uv add faster-whisper"
         ) from exc
 
-    log.info("Loading Whisper model '%s'…", cfg.model)
-    try:
-        model = WhisperModel(cfg.model, device="cpu", compute_type="int8")
-    except Exception as exc:
-        raise WhisperError(f"Failed to load Whisper model '{cfg.model}': {exc}") from exc
+    model = _MODELS.get(cfg.model)
+    if model is None:
+        log.info("Loading Whisper model '%s'…", cfg.model)
+        try:
+            model = WhisperModel(cfg.model, device="cpu", compute_type="int8")
+        except Exception as exc:
+            raise WhisperError(f"Failed to load Whisper model '{cfg.model}': {exc}") from exc
+        _MODELS[cfg.model] = model
 
     log.info("Transcribing %s…", path.name)
     try:

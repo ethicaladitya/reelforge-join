@@ -28,7 +28,8 @@ def normalize_audio(input_path: Path, output_path: Path, cfg: AudioConfig) -> No
     )
 
 
-def build_mix_graph(total_duration: float, music_cfg: MusicConfig, with_music: bool) -> str:
+def build_mix_graph(total_duration: float, music_cfg: MusicConfig, with_music: bool,
+                    sfx_input: str | None = None) -> str:
     """Filter graph that mixes the voice track with a ducked music bed, ending in ``[mix]``.
 
     Inputs: ``[0:a]`` the voice (the edited reel's own audio), ``[1:a]`` the music, already
@@ -38,7 +39,13 @@ def build_mix_graph(total_duration: float, music_cfg: MusicConfig, with_music: b
     glides instead of switching.
     """
     voice = "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    fmt = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    # Sound effects join after the ducking, so they never make the music dip.
+    sfx = f";[{sfx_input}]{fmt}[sfx]" if sfx_input else ""
     if not with_music:
+        if sfx_input:
+            return (f"{voice}[voice]{sfx};"
+                    "[voice][sfx]amix=inputs=2:normalize=0:duration=first:dropout_transition=0[mix]")
         return f"{voice}[mix]"
     t = max(total_duration, 0.1)
     fade_out = min(music_cfg.fade_out, t / 2)
@@ -48,16 +55,16 @@ def build_mix_graph(total_duration: float, music_cfg: MusicConfig, with_music: b
     over = 14.0
     duck = min(max(music_cfg.duck_db, 1.0), over - 1.0)
     ratio = min(max(over / (over - duck), 1.2), 20.0)
+    mix = ("[voice][ducked][sfx]amix=inputs=3" if sfx_input else "[voice][ducked]amix=inputs=2")
     return (
         f"{voice},asplit=2[voice][key];"
-        f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-        f"atrim=0:{t:.3f},asetpts=PTS-STARTPTS,"
+        f"[1:a]{fmt},atrim=0:{t:.3f},asetpts=PTS-STARTPTS,"
         f"loudnorm=I={music_cfg.level}:TP=-3:LRA=11,aresample=48000,"
         f"afade=t=in:st=0:d={fade_in:.2f},"
         f"afade=t=out:st={max(0.0, t - fade_out):.3f}:d={fade_out:.2f}[bed];"
         f"[bed][key]sidechaincompress=threshold=0.0316:ratio={ratio:.2f}:"
-        f"attack=25:release=500:knee=4[ducked];"
-        f"[voice][ducked]amix=inputs=2:normalize=0:duration=first:dropout_transition=0[mix]"
+        f"attack=25:release=500:knee=4[ducked]{sfx};"
+        f"{mix}:normalize=0:duration=first:dropout_transition=0[mix]"
     )
 
 

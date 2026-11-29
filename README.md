@@ -203,6 +203,23 @@ speech from the first frame, a sensible pace); those checks also run without Cla
 Turn them off with `review.enabled`, `review.hook_title`, `review.broll` in the config, the
 toggles in the web UI, or `review` / `hook_title` / `broll` on `POST /api/render`.
 
+### Free music, sound accents, captions and feed formats
+
+- **Music ladder** (all free by default): your uploaded song → a track from `assets/music/` → a
+  CC0 / CC BY instrumental from [Openverse](https://openverse.org) picked by `music.mood` (no key
+  needed). The credit goes into `<reel>_credits.txt` and the post caption, since CC BY requires it.
+  Lyria / ACE-Step generation is opt-in (`music.generate`).
+- **Sound accents** (`sfx`), synthesized in code: a soft pop when the hook title lands and a whoosh
+  into each B-roll cutaway; Script mode adds a whoosh on every other beat. Sparing on purpose.
+- **Captions** close each page at the end of a sentence (2-4 words; 3 for fast talkers), the
+  spoken word takes the highlight colour until the next word starts, and each page springs in
+  (86% → 104% → 100%). Side margins keep them clear of the like/comment rail.
+- **Feed formats**: `output.extra_formats: ["4:5", "1:1"]` (or the checkboxes) also exports
+  `<reel>_4x5.mp4` and `<reel>_1x1.mp4`, cropped from the edit with captions and title redrawn.
+
+These follow editing rules we liked in Motion Studio's guide (pause ≤ 0.35 s, 1.08× punch-ins,
+music ducked ~8 dB, a hook on the first frame); no code was taken from it.
+
 ### Script mode (faceless reels)
 
 ```bash
