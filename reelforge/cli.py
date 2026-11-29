@@ -253,5 +253,74 @@ def trip(dump: Path, music: Path | None, music_gen: str | None, output: Path,
     console.print(f"\n[dim]Total time: {time.perf_counter() - t0:.1f}s[/dim]")
 
 
+
+# ---------------------------------------------------------------------------
+# Script subcommand
+# ---------------------------------------------------------------------------
+
+
+@main.command(name="script")
+@click.argument("topic", required=False, default="")
+@click.option("--url", "-u", default="", help="Article to build the reel from (WordPress or any page).")
+@click.option("--length", "-l", type=float, default=30.0, show_default=True,
+              help="Target length in seconds.")
+@click.option("--voice-engine", type=click.Choice(["kokoro", "elevenlabs"]), default="kokoro",
+              show_default=True, help="kokoro: free, local. elevenlabs: needs ELEVENLABS_API_KEY.")
+@click.option("--voice", default="", help="Voice id (Kokoro e.g. af_heart, am_michael; "
+                                          "or an ElevenLabs voice id).")
+@click.option("--music", "-m", type=click.Path(path_type=Path, exists=True, dir_okay=False),
+              default=None, help="Song to use instead of the library or a generated bed.")
+@click.option("--output", "-o", type=click.Path(path_type=Path),
+              default=Path("output/script_reel.mp4"), show_default=True)
+@click.option("--style", "-s", type=click.Choice(list(load_styles())), default=None)
+@click.option("--captions/--no-captions", default=None)
+@click.option("--end-card/--no-end-card", "end_card", default=None)
+@click.option("--plan-only", is_flag=True, help="Print the script and stop before rendering.")
+@click.option("--config", "-c", type=click.Path(path_type=Path), default=None)
+@click.option("--verbose", "-v", is_flag=True, default=False)
+def script(topic: str, url: str, length: float, voice_engine: str, voice: str,
+           music: Path | None, output: Path, style: str | None, captions: bool | None,
+           end_card: bool | None, plan_only: bool, config: Path | None, verbose: bool) -> None:
+    """Write, voice and edit a faceless reel from a topic or an article.
+
+    \b
+    Examples:
+      reelforge script "Why WordPress sites get hacked"
+      reelforge script --url https://example.com/blog/backups -l 45
+      reelforge script "3 caching mistakes" --voice am_michael --plan-only
+    """
+    from .script_mode import render_plan, write_plan
+
+    get_logger("reelforge", verbose=verbose)
+    try:
+        cfg = load_config(config, style)
+        if captions is not None:
+            cfg.captions.enabled = captions
+        if end_card is not None:
+            cfg.brand.end_card.enabled = end_card
+        t0 = time.perf_counter()
+        plan = write_plan(topic, url, length, cfg.brand.handle)
+        console.print("\n[bold]Hooks[/bold]")
+        for i, h in enumerate(plan.hooks):
+            mark = "→" if i == plan.chosen_hook else " "
+            console.print(f" {mark} [cyan]{h.type}[/cyan]: {h.text}")
+        console.print(f"\n[bold]Title:[/bold] {plan.title}\n[bold]Script[/bold]")
+        for b in plan.beats:
+            console.print(f"  {b.text}  [dim]({b.broll})[/dim]")
+        if plan_only:
+            return
+        require_ffmpeg()
+        result = render_plan(plan, cfg, output, voice_engine=voice_engine, voice=voice,
+                             music=music, verbose=verbose)
+        console.print(f"   Caption: {result.caption_path}")
+    except ReelForgeError as exc:
+        console.print(f"\n[bold red]✘ Error:[/bold red] {exc}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted by user.[/yellow]")
+        sys.exit(130)
+    console.print(f"\n[dim]Total time: {time.perf_counter() - t0:.1f}s[/dim]")
+
+
 if __name__ == "__main__":
     main()

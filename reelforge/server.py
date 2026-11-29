@@ -95,10 +95,12 @@ _STAGES = [  # labels match the StepLogger steps in pipeline.py
     ("Discover clips", 3),
     ("Probe & trim silence", 6),
     ("Cut & grade clips", 10),
-    ("Transcribe audio", 38),
-    ("Render end card", 48),
-    ("Write captions", 52),
-    ("Composite & export", 55),
+    ("Transcribe audio", 34),
+    ("Review with Claude", 40),
+    ("Fetch B-roll", 46),
+    ("Render end card", 50),
+    ("Write captions", 53),
+    ("Composite & export", 56),
     ("Mix music & master", 94),
 ]
 
@@ -167,6 +169,8 @@ def _run_pipeline_thread(
             stage="Complete",
             output=str(result.output_path),
             music=result.music,
+            review=result.review,
+            caption=result.caption_path.read_text() if result.caption_path else "",
             finished_at=time.time(),
         )
 
@@ -329,6 +333,8 @@ _NAV_ITEMS = [
      '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>'),
     ("trip", "/trip", "Trip",
      '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>'),
+    ("script", "/script", "Script",
+     '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>'),
     ("library", "/library", "Library",
      '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/>'
      '<rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
@@ -480,8 +486,19 @@ UI_HTML = r"""<!DOCTYPE html>
   #music-drop svg { width: 18px; height: 18px; flex-shrink: 0; }
   #music-drop.has-file { border-style: solid; border-color: var(--success); background: var(--success-soft); color: var(--success); font-weight: 600; }
 
-  #progress-panel, #output-panel { display: none; }
-  #progress-panel.visible, #output-panel.visible { display: block; }
+  #progress-panel, #output-panel, #review-panel { display: none; }
+  #progress-panel.visible, #output-panel.visible, #review-panel.visible { display: block; }
+  #review-panel .card-title { justify-content: space-between; }
+  .score { font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--surface2); }
+  .score.good { background: var(--success-soft); color: var(--success); }
+  .score.ok { background: var(--accent-soft); color: var(--accent-ink); }
+  .rv-text { font-size: 14px; line-height: 1.5; color: var(--text2); }
+  .rv-block { margin-top: 14px; }
+  .rv-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 6px; }
+  .rv-quote { font-size: 14px; font-weight: 600; border-left: 3px solid var(--accent); padding-left: 10px; }
+  .rv-list { padding-left: 18px; font-size: 13.5px; line-height: 1.55; color: var(--text2); }
+  #rv-caption { width: 100%; font: inherit; font-size: 13.5px; padding: 10px; border: 1px solid var(--border2); border-radius: 10px; background: var(--surface2); resize: vertical; }
+  #rv-copy { margin-top: 8px; width: 100%; }
   .progress-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
   #progress-pct { font-size: 13px; font-weight: 700; color: var(--text2); font-variant-numeric: tabular-nums; }
   #stage-label { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
@@ -599,6 +616,9 @@ UI_HTML = r"""<!DOCTYPE html>
         <label class="toggle"><span>Watermark<small>Your handle on screen</small></span><input type="checkbox" class="switch" id="s-watermark" checked/></label>
         <label class="toggle"><span>End card<small>Closing follow card</small></span><input type="checkbox" class="switch" id="s-endcard" checked/></label>
         <label class="toggle"><span>Auto music<small>A ducked bed when you don't add a song</small></span><input type="checkbox" class="switch" id="s-music-auto" checked/></label>
+        <label class="toggle"><span>Claude review<small>Hook check and post caption</small></span><input type="checkbox" class="switch" id="s-review" checked/></label>
+        <label class="toggle"><span>Hook title<small>Claude's hook line on screen</small></span><input type="checkbox" class="switch" id="s-hook-title" checked/></label>
+        <label class="toggle"><span>B-roll<small>Stock cutaways (needs a Pexels key)</small></span><input type="checkbox" class="switch" id="s-broll" checked/></label>
       </div>
       <div class="setting-row" id="endcard-text-row" style="margin-top:16px">
         <label for="s-endcard-text">End card line <span class="muted" style="font-weight:500">(optional)</span></label>
@@ -633,6 +653,18 @@ UI_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
+    <div class="card" id="review-panel">
+      <div class="card-title">Editor's notes <span class="score" id="rv-score"></span></div>
+      <p class="rv-text" id="rv-feedback"></p>
+      <div class="rv-block" id="rv-opener-wrap"><div class="rv-label">Try opening with</div><p class="rv-quote" id="rv-opener"></p></div>
+      <div class="rv-block" id="rv-notes-wrap"><div class="rv-label">Notes</div><ul class="rv-list" id="rv-notes"></ul></div>
+      <div class="rv-block" id="rv-caption-wrap">
+        <div class="rv-label">Post caption</div>
+        <textarea id="rv-caption" rows="5" readonly></textarea>
+        <button class="btn" id="rv-copy" onclick="copyCaption()">Copy caption</button>
+      </div>
+    </div>
+
     <div class="card" id="help-card">
       <div class="card-title">How it works</div>
       <ol class="steps-list">
@@ -664,7 +696,13 @@ function syncDependentOptions() {
   }
   document.getElementById('endcard-text-row').style.display =
     document.getElementById('s-endcard').checked ? '' : 'none';
+  const rev = document.getElementById('s-review').checked;
+  for (const id of ['s-hook-title', 's-broll']) {
+    document.getElementById(id).disabled = !rev;
+    document.getElementById(id).closest('.toggle').style.opacity = rev ? '' : '0.45';
+  }
 }
+document.getElementById('s-review').addEventListener('change', syncDependentOptions);
 document.getElementById('s-captions').addEventListener('change', syncDependentOptions);
 document.getElementById('s-endcard').addEventListener('change', syncDependentOptions);
 let sessionId = crypto.randomUUID(); // fresh session per page load
@@ -809,6 +847,7 @@ async function startRender() {
   // Show progress panel
   document.getElementById('progress-panel').classList.add('visible');
   document.getElementById('output-panel').classList.remove('visible');
+  document.getElementById('review-panel').classList.remove('visible');
   document.getElementById('help-card').style.display = 'none';
   clearLog();
   setProgress(0, 'Uploading…');
@@ -926,6 +965,7 @@ function buildConfigOverrides() {
   const endcard = document.getElementById('s-endcard').checked;
   const endcardText = document.getElementById('s-endcard-text').value.trim();
   const musicAuto = document.getElementById('s-music-auto').checked;
+  const review = document.getElementById('s-review').checked;
   const hlInput = document.getElementById('s-highlight-color');
   const keywords = document.getElementById('s-keywords').value
     .split(',').map(k => k.trim()).filter(Boolean);
@@ -939,6 +979,9 @@ function buildConfigOverrides() {
     brand: { handle, end_card: endcardText ? { enabled: endcard, text: endcardText } : { enabled: endcard } },
     captions: { enabled: captions, model, highlight },
     music: { enabled: musicAuto },
+    review: { enabled: review,
+              hook_title: review && document.getElementById('s-hook-title').checked,
+              broll: review && document.getElementById('s-broll').checked },
     zoom: { enabled: zoom },
     watermark: { enabled: watermark },
     output: { fit: document.getElementById('s-fit').value }
@@ -1006,6 +1049,7 @@ function handleUpdate(data) {
     _jobFinished = true;
     if (data.output) {
       onRenderDone(data.output);
+      showReview(data);
     } else {
       appendLog('Render complete but output path missing.', 'error');
     }
@@ -1077,6 +1121,44 @@ function onRenderDone(outputPath) {
   setProgress(100, 'Done');
 }
 
+function showReview(data) {
+  const panel = document.getElementById('review-panel');
+  const rv = data.review;
+  if (!rv) { panel.classList.remove('visible'); return; }
+  const r = rv.review, checks = (rv.check && rv.check.issues) || [];
+  const score = document.getElementById('rv-score');
+  if (r) {
+    score.textContent = `Hook ${r.hook_score}/10`;
+    score.className = 'score ' + (r.hook_score >= 8 ? 'good' : r.hook_score >= 5 ? 'ok' : '');
+  } else { score.textContent = ''; score.className = 'score'; }
+  document.getElementById('rv-feedback').textContent =
+    r ? r.hook_feedback : (rv.error ? `Claude's review was skipped: ${rv.error}` : '');
+  document.getElementById('rv-opener').textContent = r ? r.stronger_opener : '';
+  document.getElementById('rv-opener-wrap').style.display = r && r.stronger_opener ? '' : 'none';
+  const notes = document.getElementById('rv-notes');
+  notes.replaceChildren();
+  for (const n of [...checks, ...((r && r.pacing_notes) || [])]) {
+    const li = document.createElement('li'); li.textContent = n; notes.appendChild(li);
+  }
+  if (r && r.best_opening_clip > 1) {
+    const li = document.createElement('li');
+    li.textContent = `Clip ${r.best_opening_clip} might make a stronger opener.`;
+    notes.appendChild(li);
+  }
+  document.getElementById('rv-notes-wrap').style.display = notes.children.length ? '' : 'none';
+  document.getElementById('rv-caption').value = data.caption || '';
+  document.getElementById('rv-caption-wrap').style.display = data.caption ? '' : 'none';
+  panel.classList.add('visible');
+}
+
+function copyCaption() {
+  const text = document.getElementById('rv-caption').value;
+  navigator.clipboard.writeText(text).then(() => {
+    const b = document.getElementById('rv-copy');
+    b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy caption', 1500);
+  });
+}
+
 function resetUI() {
   clips = [];
   musicFile = null;
@@ -1084,6 +1166,7 @@ function resetUI() {
   if (ws) { ws.close(); ws = null; }
   renderClipList();
   document.getElementById('output-panel').classList.remove('visible');
+  document.getElementById('review-panel').classList.remove('visible');
   document.getElementById('progress-panel').classList.remove('visible');
   document.getElementById('help-card').style.display = '';
   document.getElementById('render-btn').disabled = false;
@@ -1390,6 +1473,9 @@ class RenderPayload(BaseModel):
     captions: bool | None = None    # captions.enabled
     end_card: bool | None = None    # brand.end_card.enabled
     auto_music: bool | None = None  # music.enabled: library/generated bed when no song uploaded
+    review: bool | None = None      # review.enabled: Claude's hook check and post caption
+    hook_title: bool | None = None  # review.hook_title: Claude's hook line on screen
+    broll: bool | None = None       # review.broll: Pexels cutaways
 
     def overrides(self) -> dict[str, Any]:
         """`config` with the top-level shortcuts folded in."""
@@ -1400,6 +1486,10 @@ class RenderPayload(BaseModel):
             cfg.setdefault("brand", {}).setdefault("end_card", {})["enabled"] = self.end_card
         if self.auto_music is not None:
             cfg.setdefault("music", {})["enabled"] = self.auto_music
+        for key in ("review", "hook_title", "broll"):
+            value = getattr(self, key)
+            if value is not None:
+                cfg.setdefault("review", {})["enabled" if key == "review" else key] = value
         return cfg
 
 
@@ -1655,6 +1745,9 @@ async def delete_output(filename: str, request: Request) -> dict[str, str]:
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
     path.unlink()
+    for side in (f"{path.stem}_review.json", f"{path.stem}_caption.txt",
+                 f"{path.stem}_script.json"):
+        (path.parent / side).unlink(missing_ok=True)
     return {"deleted": filename}
 
 
@@ -2246,7 +2339,7 @@ async def list_library(request: Request) -> list[dict[str, Any]]:
     for p in sorted(out_dir.glob("reel_*.mp4"), key=lambda f: f.stat().st_mtime, reverse=True):
         stat = p.stat()
         job_meta: dict[str, Any] = {}
-        short = p.stem.replace("reel_", "").removeprefix("trip-")[:8]
+        short = p.stem.replace("reel_", "").removeprefix("trip-").removeprefix("script-")[:8]
         with _job_lock:
             for jid, job in _jobs.items():
                 if jid[:8] == short:
@@ -2426,6 +2519,162 @@ async def start_trip(request: Request, payload: TripPayload) -> dict[str, str]:
     threading.Thread(
         target=_run_trip_thread,
         args=(jid, dump, user_outputs(uid) / f"reel_trip-{jid[:8]}.mp4", overrides, music),
+        daemon=True,
+    ).start()
+    return {"job_id": jid}
+
+
+# ---------------------------------------------------------------------------
+# Script mode (from ai-shorts): topic or article → hooks + script → voice → reel
+# ---------------------------------------------------------------------------
+
+_SCRIPT_STAGES = {"Record voice": 8, "Find visuals": 22}  # then the reel pipeline: 30-100
+
+
+def _run_script_thread(jid: str, plan_data: dict[str, Any], output: Path,
+                       overrides: dict[str, Any], voice_engine: str, voice: str,
+                       music: Path | None) -> None:
+    _update_job(jid, status="running", started_at=time.time())
+    handler = ProgressLogger(jid)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    rf_log = logging.getLogger("reelforge")
+    rf_log.addHandler(handler)
+
+    import reelforge.logger as _rl
+
+    original_enter = _rl.StepLogger.__enter__
+
+    def _enter(self: _rl.StepLogger) -> _rl.StepLogger:
+        pct = _SCRIPT_STAGES.get(self._label)
+        if pct is None and self._label in _STAGE_PROGRESS:
+            pct = 30 + int(_STAGE_PROGRESS[self._label] * 0.7)
+        if pct is not None:
+            _update_job(jid, stage=self._label, progress=pct)
+        return original_enter(self)
+
+    # ponytail: patches the class like the other job threads; two jobs at once share it
+    _rl.StepLogger.__enter__ = _enter  # type: ignore[method-assign]
+    try:
+        import yaml
+
+        from .config import build_config
+        from .script_mode import ScriptPlan, render_plan
+
+        with (BASE_DIR / "config" / "default.yaml").open() as f:
+            base_raw = yaml.safe_load(f) or {}
+        plan = ScriptPlan.model_validate(plan_data)
+        result = render_plan(plan, build_config(base_raw, overrides), output,
+                             voice_engine=voice_engine, voice=voice, music=music,
+                             base_dir=BASE_DIR)
+        _update_job(jid, status="done", progress=100, stage="Complete", finished_at=time.time(),
+                    output=str(result.reel.output_path),
+                    total_duration=result.reel.total_duration, music=result.reel.music,
+                    caption=result.caption_path.read_text())
+    except ReelForgeError as exc:
+        _update_job(jid, status="error", error=str(exc), finished_at=time.time())
+    except Exception as exc:
+        import traceback
+        _update_job(jid, status="error", error=f"{exc}\n{traceback.format_exc()}",
+                    finished_at=time.time())
+    finally:
+        rf_log.removeHandler(handler)
+        _rl.StepLogger.__enter__ = original_enter  # type: ignore[method-assign]
+
+
+@app.get("/script", response_class=HTMLResponse)
+async def script_page(request: Request) -> HTMLResponse:
+    _require_user_page(request)
+    from .tts import KOKORO_VOICES, engines
+
+    options = [(f"kokoro:{v}", f"{label} · free") for v, label in KOKORO_VOICES.items()]
+    if "elevenlabs" in engines():
+        options.insert(0, ("elevenlabs:", "ElevenLabs (your voice in .env)"))
+    html = (UI_DIR / "script.html").read_text().replace(
+        "<!--VOICE_OPTIONS-->",
+        "".join(f'<option value="{v}">{t}</option>' for v, t in options), 1)
+    return _app_page(html, "script")
+
+
+class ScriptPlanRequest(BaseModel):
+    topic: str = ""
+    url: str = ""
+    length: float = 30.0
+    handle: str = ""
+
+
+@app.post("/api/script/plan")
+async def script_plan(request: Request, payload: ScriptPlanRequest) -> dict[str, Any]:
+    user = _require_user(request)
+    if not 10 <= payload.length <= 90:
+        raise HTTPException(status_code=400, detail="Pick a length of 10-90 seconds")
+    if len(payload.topic) > 2000 or len(payload.url) > 2000:
+        raise HTTPException(status_code=400, detail="That's too long")
+    from .script_mode import write_plan
+
+    try:
+        plan = await asyncio.to_thread(write_plan, payload.topic, payload.url, payload.length,
+                                       payload.handle[:60])
+    except ReelForgeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return plan.model_dump()
+
+
+class ScriptRenderPayload(BaseModel):
+    plan: dict[str, Any]
+    voice: str = "kokoro:af_heart"   # "<engine>:<voice id>"
+    style: str = "classic"
+    session_id: str = "default"
+    music: str | None = None         # a song uploaded through /api/upload/music
+    captions: bool = True
+    end_card: bool = True
+    auto_music: bool = True
+    handle: str = ""
+    label: str = ""
+
+
+@app.post("/api/script/render")
+async def start_script(request: Request, payload: ScriptRenderPayload) -> dict[str, str]:
+    from .script_mode import ScriptPlan
+    from .tts import engines
+
+    user = _require_user(request)
+    uid = user["sub"]
+    _ensure_user_dirs(uid)
+    try:
+        plan = ScriptPlan.model_validate(payload.plan)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Bad script: {exc}") from exc
+    if not plan.beats or len(plan.beats) > 40 or len(plan.script) > 3000:
+        raise HTTPException(status_code=400, detail="The script needs 1-40 beats, under 3000 characters")
+    engine, _, voice = payload.voice.partition(":")
+    if engine not in engines():
+        raise HTTPException(status_code=400, detail=f"Voice engine {engine!r} isn't set up")
+    with _job_lock:
+        busy = any(j.get("user_id") == uid and j.get("kind") == "script"
+                   and j["status"] in ("pending", "running") for j in _jobs.values())
+    if busy:
+        raise HTTPException(status_code=409, detail="A script reel is already being made")
+    sid = Path(payload.session_id or "default").name
+    music = user_uploads(uid) / sid / "music" / Path(payload.music).name if payload.music else None
+    overrides: dict[str, Any] = {
+        "style": payload.style,
+        "captions": {"enabled": payload.captions},
+        "brand": {"end_card": {"enabled": payload.end_card}},
+        "music": {"enabled": payload.auto_music},
+    }
+    if payload.handle.strip():
+        overrides["brand"]["handle"] = payload.handle.strip()
+    try:
+        from .config import build_config
+        build_config({}, overrides)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    jid = _new_job()
+    _update_job(jid, label=payload.label or plan.title or "Script reel", user_id=uid, kind="script")
+    threading.Thread(
+        target=_run_script_thread,
+        args=(jid, plan.model_dump(), user_outputs(uid) / f"reel_script-{jid[:8]}.mp4", overrides,
+              engine, voice, music),
         daemon=True,
     ).start()
     return {"job_id": jid}

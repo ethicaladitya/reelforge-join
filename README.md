@@ -188,6 +188,45 @@ Use `blur` to keep the whole frame over a blurred fill, or `pad` for black bars.
 To use a font that isn't installed, drop its `.ttf`/`.otf` into `assets/fonts/` and set
 `captions.font.family` to its family name.
 
+### Claude review, hook title and B-roll (talking head)
+
+After transcribing, Claude reviews the edit: it scores the hook (first ~3 s), suggests a stronger
+first line and the best clip to open on, gives up to three pacing notes, and writes the post
+caption and hashtags (saved as `<reel>_caption.txt`, shown under the reel in the web UI). The
+hook rules come from ai-shorts' retention checker (no "hey guys", a statement beats a question,
+speech from the first frame, a sensible pace); those checks also run without Claude.
+
+- **Hook title:** Claude's 6-word hook line sits high in the frame for the first 2.6 s.
+- **B-roll:** Claude picks up to three moments and the reel cuts away to Pexels stock footage
+  for ~2 s while your voice and captions carry on. Needs `PEXELS_API_KEY` (free at pexels.com/api).
+
+Turn them off with `review.enabled`, `review.hook_title`, `review.broll` in the config, the
+toggles in the web UI, or `review` / `hook_title` / `broll` on `POST /api/render`.
+
+### Script mode (faceless reels)
+
+```bash
+reelforge script "Why most WordPress sites get hacked"
+reelforge script --url https://yourblog.com/backups -l 45 --voice am_michael
+reelforge script "3 caching mistakes" --plan-only      # just print the hooks and script
+```
+
+From a topic or an article (WordPress REST API, or any page), Claude writes five hooks (question,
+stat, contrarian, story, direct), picks one, and writes a HOOK → PATTERN BREAK → VALUE → CTA script
+in short beats, each with a stock-footage search. In the web UI (**Script** tab) you pick the hook
+and edit every beat before rendering. A voice reads each beat, each beat gets Pexels footage (or a
+moving colour background with its key phrase when there's no Pexels key), and the normal pipeline
+adds captions, the hook title, music, the end card and the -14 LUFS master.
+
+| Voice | Cost | Setup |
+|---|---|---|
+| Kokoro (default) | Free, runs on the server's CPU | Nothing: the ~115 MB model downloads on first use to `~/.cache/reelforge/kokoro` (or `KOKORO_MODEL_DIR`) |
+| ElevenLabs | Paid | `ELEVENLABS_API_KEY`, and optionally `ELEVENLABS_VOICE_ID`, in `.env` |
+
+**Keys used by these features** (all optional, in `.env`): `ANTHROPIC_API_KEY` (review, Script
+mode and Trip mode; the logged-in `claude` CLI works too), `PEXELS_API_KEY` (B-roll),
+`ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID`, `GEMINI_API_KEY` (generated music).
+
 ### Trip mode
 
 Point it at a whole trip dump (photos and videos, subfolders fine, iPhone HEIC and HDR included).

@@ -41,6 +41,12 @@ captions:
       - website
       - disappear
 
+review:
+  enabled: true           # Claude checks the hook and pacing and writes the post caption
+  hook_title: true        # Claude's short hook line on screen over the opening seconds
+  broll: true             # cut away to Pexels stock footage at a few moments (needs PEXELS_API_KEY)
+  broll_max: 3
+
 music:
   enabled: true           # a bed under every reel, ducked under the voice
   path: null              # a specific song; the web UI upload and --music set this

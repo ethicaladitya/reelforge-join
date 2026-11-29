@@ -18,7 +18,9 @@ from pathlib import Path
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from .audio_processor import VOICE_CLEANUP_FILTER, audio_fade_filter, build_mix_graph, master_filter
-from .captions import build_caption_blocks, generate_ass
+from .broll import Cutaway, fetch_cutaways
+from .broll import available as broll_available
+from .captions import CaptionBlock, build_caption_blocks, generate_ass
 from .clip_discovery import discover_clips
 from .config import ReelForgeConfig
 from .end_card import render_end_card
@@ -38,8 +40,9 @@ from .ffmpeg_utils import (
 from .logger import StepLogger, console
 from .look import build_look_filter
 from .music_bed import MusicBed
+from .reel_ai import ReviewResult, review_reel, write_outputs
 from .silence import compute_keep_segments
-from .transcriber import Transcript, transcribe
+from .transcriber import Transcript, Word, transcribe
 from .transitions import build_audio_crossfade, build_xfade_filter
 from .watermark import logo_filter_inputs, watermark_filter_inputs
 from .zoom import build_zoom_filter, punch_in_filter
@@ -70,6 +73,8 @@ class PipelineResult:
     clip_count: int
     word_count: int
     music: str = "none"
+    review: dict | None = None        # hook check, Claude's notes, post copy (reel_ai.ReviewResult)
+    caption_path: Path | None = None  # ready-to-paste post caption + hashtags
 
 
 # ---------------------------------------------------------------------------
@@ -91,8 +96,10 @@ class ReelPipeline:
         music_path: Path | None = None,
         verbose: bool = False,
         base_dir: Path | None = None,
+        hook_title: str | None = None,
     ) -> None:
         self.cfg = cfg
+        self.hook_title = hook_title  # fixed on-screen hook line (Script mode); else Claude's
         self.verbose = verbose
         self.base_dir = base_dir or Path.cwd()
         self.clips_dir = clips_dir or (self.base_dir / cfg.clips.directory)
@@ -122,9 +129,20 @@ class ReelPipeline:
             with StepLogger("Cut & grade clips", log):
                 clips = self._cut_and_grade(metas, tmp)
 
-            if captions_on:
+            review_on = self.cfg.review.enabled
+            if captions_on or review_on:
                 with StepLogger("Transcribe audio", log):
                     self._transcribe_clips(clips)
+
+            review = None
+            cutaways: list[Cutaway] = []
+            if review_on:
+                with StepLogger("Review with Claude", log):
+                    review = self._review(clips)
+                picks = review.review.broll if review.review else []
+                if picks:
+                    with StepLogger("Fetch B-roll", log):
+                        cutaways = fetch_cutaways(picks, self.cfg, tmp / "broll", self.verbose)
 
             if end_card_on:
                 with StepLogger("Render end card", log):
@@ -136,9 +154,14 @@ class ReelPipeline:
             if captions_on:
                 with StepLogger("Write captions", log):
                     ass_path = self._write_captions(clips, tmp)
+            title_ass = None
+            if self.hook_title:
+                title_ass = self._hook_title(self.hook_title, tmp)
+            elif review and review.review and self.cfg.review.hook_title:
+                title_ass = self._hook_title(review.review.hook_title, tmp)
 
             with StepLogger("Composite & export", log):
-                video, voice = self._composite(clips, ass_path, tmp)
+                video, voice = self._composite(clips, ass_path, tmp, title_ass, cutaways)
 
             with StepLogger("Mix music & master", log):
                 final = self._mix_and_master(video, voice, tmp)
@@ -146,6 +169,9 @@ class ReelPipeline:
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(final, self.output_path)
             total_dur = probe(self.output_path).duration
+            caption_path = None
+            if review:
+                _, caption_path = write_outputs(review, self.output_path)
 
         word_count = sum(len(c.transcript.all_words) for c in clips if c.transcript is not None)
         console.print(f"\n[bold green]✔ Reel rendered:[/bold green] {self.output_path}")
@@ -159,6 +185,8 @@ class ReelPipeline:
             clip_count=len(metas),
             word_count=word_count,
             music=self.music.source,
+            review=review.to_dict() if review else None,
+            caption_path=caption_path,
         )
 
     # ------------------------------------------------------------------
@@ -258,6 +286,30 @@ class ReelPipeline:
             t += c.trimmed_duration - overlap
         return starts
 
+    def _review(self, clips: list[ClipMeta]) -> ReviewResult:
+        """Hook/pacing check and post copy; asks for B-roll picks when Pexels is set up."""
+        spoken = [c.transcript for c in clips if c.transcript is not None]
+        duration = self._timeline_starts(clips)[-1] + clips[-1].trimmed_duration
+        n = self.cfg.review.broll_max if self.cfg.review.broll and broll_available() else 0
+        if self.cfg.review.broll and not n:
+            log.info("No B-roll: set PEXELS_API_KEY (free at pexels.com/api) to enable it")
+        return review_reel(spoken, duration, broll=n)
+
+    def _hook_title(self, text: str, tmp: Path) -> Path | None:
+        """ASS file with the hook line over the first ~2.6 s, high in the frame on a soft card."""
+        clean = text.replace("{", "(").replace("}", ")").strip()
+        if not clean:
+            return None
+        cap = self.cfg.captions.model_copy(deep=True)
+        cap.position, cap.animation, cap.highlight.enabled = 0.24, "fade", False
+        cap.font.size = int(cap.font.size * 1.1)
+        cap.box, cap.box_color, cap.box_opacity = True, "#101014", 0.6
+        cap.uppercase = False
+        block = CaptionBlock(words=[Word(w, 0.1, 2.7) for w in clean.split()], start=0.1, end=2.7)
+        path = tmp / "hook_title.ass"
+        generate_ass([block], cap, path, self.cfg.output.width, self.cfg.output.height)
+        return path
+
     def _end_card(self, last_clip: Path, tmp: Path) -> ClipMeta | None:
         frame = tmp / "last_frame.png"
         try:
@@ -284,8 +336,9 @@ class ReelPipeline:
                      self.cfg.output.height)
         return ass_path
 
-    def _composite(self, clips: list[ClipMeta], ass_path: Path | None,
-                   tmp: Path) -> tuple[Path, Path]:
+    def _composite(self, clips: list[ClipMeta], ass_path: Path | None, tmp: Path,
+                   title_ass: Path | None = None,
+                   cutaways: list[Cutaway] | None = None) -> tuple[Path, Path]:
         """One pass: join the clips (hard cuts or transitions), drift, captions and overlays,
         exported with the final video settings. The voice track goes to a WAV for mastering."""
         o = self.cfg.output
@@ -304,18 +357,29 @@ class ReelPipeline:
             parts = [v_fc.replace(f"[{v_out}]", "[vcat]"), a_fc.replace(f"[{a_out}]", "[acat]")]
 
         total = self._timeline_starts(clips)[-1] + durations[-1]
+        zoom = (build_zoom_filter(total, self.cfg.zoom, o.width, o.height)
+                if self.cfg.zoom.enabled else "null")
+        parts.append(f"[vcat]{zoom}[vz]")
+        # Cutaways sit over the speaker (the voice carries on); text goes on top of them.
+        base = "vz"
+        for k, c in enumerate(cutaways or []):
+            idx = n + k
+            inputs += ["-i", str(c.path)]
+            parts.append(f"[{idx}:v]setpts=PTS-STARTPTS+{c.start:.3f}/TB[b{k}]")
+            parts.append(f"[{base}][b{k}]overlay=eof_action=pass:"
+                         f"enable='between(t,{c.start:.3f},{c.end:.3f})'[bo{k}]")
+            base = f"bo{k}"
         chain = []
-        if self.cfg.zoom.enabled:
-            chain.append(build_zoom_filter(total, self.cfg.zoom, o.width, o.height))
-        if ass_path:
-            ass = f"ass=filename='{ass_path}'"
-            fonts_dir = self.base_dir / self.cfg.captions.fonts_dir
-            if fonts_dir.is_dir():
-                ass += f":fontsdir='{fonts_dir}'"
-            chain.append(ass)
-        parts.append(f"[vcat]{','.join(chain) or 'null'}[vfx]")
+        fonts_dir = self.base_dir / self.cfg.captions.fonts_dir
+        for path in (ass_path, title_ass):
+            if path:
+                ass = f"ass=filename='{path}'"
+                if fonts_dir.is_dir():
+                    ass += f":fontsdir='{fonts_dir}'"
+                chain.append(ass)
+        parts.append(f"[{base}]{','.join(chain) or 'null'}[vfx]")
 
-        label, extra = self._overlays("vfx", n, parts)
+        label, extra = self._overlays("vfx", n + len(cutaways or []), parts)
         parts.append(f"[{label}]format=yuv420p,setparams=range=tv:color_primaries=bt709:"
                      f"color_trc=bt709:colorspace=bt709[vout]")
 

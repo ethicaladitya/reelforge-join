@@ -186,6 +186,7 @@ def _render(clips: Path, out: Path, monkeypatch: pytest.MonkeyPatch,
     return steps, out
 
 
+@pytest.mark.ffmpeg
 def test_render_with_captions_and_end_card_off(
         clips: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     steps, out = _render(clips, tmp_path / "reel.mp4", monkeypatch,
@@ -209,6 +210,7 @@ def test_render_with_captions_and_end_card_off(
     assert stats["input_tp"] <= -0.5
 
 
+@pytest.mark.ffmpeg
 def test_end_card_on_adds_its_length(
         clips: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     steps, out = _render(clips, tmp_path / "reel.mp4", monkeypatch,

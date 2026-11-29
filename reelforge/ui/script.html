@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Script reel · Reel Editor</title>
+<!--HEAD-->
+<style>
+  .layout { max-width: 1180px; margin: 0 auto; padding: 32px 28px 64px;
+            display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .side { position: sticky; top: 88px; display: flex; flex-direction: column; gap: 16px; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; padding: 20px 16px 48px; }
+    .side { position: static; }
+  }
+  .ai-badge {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700;
+    color: var(--accent-ink); background: var(--accent-soft); padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
+  }
+  .field { display: grid; gap: 6px; margin-bottom: 14px; }
+  .field > label, label.name { font-size: 13px; font-weight: 600; color: var(--text2); }
+  .hint { display: block; font-size: 12.5px; color: var(--muted); font-weight: 500; margin-top: 2px; }
+  textarea, input[type=text], input[type=url], select { width: 100%; }
+  textarea { line-height: 1.5; resize: vertical; }
+  #topic { min-height: 84px; }
+  .or { text-align: center; font-size: 12px; font-weight: 700; color: var(--muted); margin: -4px 0 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px;
+         padding: 12px 0; border-top: 1px solid var(--border); }
+  .row select { max-width: 62%; }
+  .write-row { display: flex; gap: 10px; align-items: center; }
+  .write-row select { width: auto; }
+  .write-row .btn { flex: 1; }
+
+  #plan, #status, #results { display: none; }
+  .hooks { display: grid; gap: 8px; margin-bottom: 18px; }
+  .hook { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border);
+          border-radius: 12px; background: var(--surface2); cursor: pointer; font-size: 14px; line-height: 1.45; }
+  .hook input { margin-top: 3px; }
+  .hook .type { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); display: block; }
+  .hook.on { border-color: var(--accent); background: var(--accent-soft); }
+  .beats { display: grid; gap: 10px; counter-reset: beat; }
+  .beat { display: grid; grid-template-columns: 28px 1fr 32px; gap: 10px; align-items: start; }
+  .beat::before { counter-increment: beat; content: counter(beat); width: 24px; height: 24px; border-radius: 50%;
+                  display: grid; place-items: center; background: var(--surface2); border: 1px solid var(--border);
+                  font-size: 12px; font-weight: 700; margin-top: 8px; }
+  .beat textarea { min-height: 52px; }
+  .beat .sub { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+  .beat .sub input { font-size: 12.5px; padding: 7px 10px; }
+  .beat .rm { border: none; background: none; color: var(--muted); font-size: 20px; cursor: pointer; margin-top: 6px; }
+  .plan-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .stage { font-size: 15px; font-weight: 700; margin-bottom: 12px; }
+  #result-video { width: 100%; max-height: 560px; aspect-ratio: 9/16; background: #000; border-radius: 12px; display: block; }
+  .result-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0 18px; }
+  #caption { min-height: 120px; }
+  .err { color: var(--danger, #c0392b); font-size: 13.5px; margin-top: 10px; display: none; }
+</style>
+</head>
+<body>
+<!--NAV-->
+
+<div class="layout">
+  <section class="col">
+    <div class="page-head">
+      <span class="ai-badge">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>
+        Claude writes the script
+      </span>
+      <h1>Script reel</h1>
+      <p>No filming needed. Give a topic or a blog post: Claude writes five hooks and a tight script,
+        a voice reads it, and Reel Editor adds stock footage, captions, music and your end card.</p>
+    </div>
+
+    <div class="card">
+      <div class="field">
+        <label for="topic">What's it about?</label>
+        <textarea id="topic" placeholder="e.g. Why most WordPress sites get hacked through one old plugin" maxlength="2000"></textarea>
+      </div>
+      <div class="or">OR</div>
+      <div class="field">
+        <label for="url">Turn a blog post into a reel</label>
+        <input id="url" type="url" placeholder="https://yourblog.com/your-post" maxlength="2000"/>
+      </div>
+      <div class="write-row">
+        <select id="length" aria-label="Length">
+          <option value="15">15 s</option>
+          <option value="30" selected>30 s</option>
+          <option value="45">45 s</option>
+          <option value="60">60 s</option>
+        </select>
+        <button class="btn btn-primary" id="write">Write script</button>
+      </div>
+      <div class="err" id="write-err"></div>
+    </div>
+
+    <div class="card" id="plan">
+      <h2>Pick a hook</h2>
+      <div class="hooks" id="hooks"></div>
+      <div class="field">
+        <label for="title">On-screen title <span class="hint">Shown over the first seconds; leave empty for none</span></label>
+        <input id="title" type="text" maxlength="60"/>
+      </div>
+      <h2>Script</h2>
+      <p class="hint" style="margin:-4px 0 12px">Edit anything. Each beat is one shot: what the voice says, the stock footage to search for, and an optional phrase for the screen.</p>
+      <div class="beats" id="beats"></div>
+      <div class="plan-foot">
+        <button class="btn" id="add-beat">Add a beat</button>
+        <span id="est"></span>
+      </div>
+    </div>
+
+    <div class="card" id="status">
+      <h2>Making your reel</h2>
+      <div class="stage" id="stage">Starting…</div>
+      <div class="progress-track"><div class="progress-fill" id="job-bar"></div></div>
+      <details class="log-details"><summary>Show details</summary><div class="log" id="log"></div></details>
+    </div>
+
+    <div class="card" id="results">
+      <h2>Your reel</h2>
+      <video id="result-video" controls playsinline></video>
+      <div class="result-actions">
+        <a class="btn btn-primary" id="download">Download</a>
+        <a class="btn" href="/library">Publish from Library</a>
+      </div>
+      <h2>Caption</h2>
+      <textarea id="caption" readonly></textarea>
+      <button class="btn" id="copy">Copy caption</button>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="card">
+      <h2>Settings</h2>
+      <div class="row">
+        <label class="name" for="voice">Voice</label>
+        <select id="voice"><!--VOICE_OPTIONS--></select>
+      </div>
+      <div class="row">
+        <label class="name" for="style">Captions look</label>
+        <select id="style">
+          <option value="classic" selected>Classic, bold</option>
+          <option value="kinetic">Kinetic, huge words</option>
+          <option value="clean">Clean, soft card</option>
+          <option value="premium">Premium, light</option>
+          <option value="editorial">Editorial, serif</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="name" for="handle">Your handle</label>
+        <input id="handle" type="text" value="@ethicaladitya" style="max-width:62%"/>
+      </div>
+      <div class="row">
+        <label class="name" for="captions">Captions<span class="hint">Word-by-word subtitles</span></label>
+        <input id="captions" type="checkbox" class="switch" checked>
+      </div>
+      <div class="row">
+        <label class="name" for="endcard">End card<span class="hint">Closing follow card</span></label>
+        <input id="endcard" type="checkbox" class="switch" checked>
+      </div>
+      <div class="row">
+        <label class="name" for="music">Music<span class="hint">A bed ducked under the voice</span></label>
+        <input id="music" type="checkbox" class="switch" checked>
+      </div>
+      <p class="hint" style="margin-top:8px">Stock footage needs a Pexels key on the server; without it each beat gets a moving colour background with its key phrase.</p>
+    </div>
+    <button class="btn btn-primary btn-lg" id="go" disabled>Make reel</button>
+  </aside>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let plan = null, poll = null;
+
+function showError(el, msg) { el.textContent = msg; el.style.display = msg ? 'block' : 'none'; }
+
+async function jsonOrThrow(r) {
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
+  return body;
+}
+
+$('write').addEventListener('click', async () => {
+  const topic = $('topic').value.trim(), url = $('url').value.trim();
+  if (!topic && !url) { showError($('write-err'), 'Write a topic or paste a link.'); return; }
+  showError($('write-err'), '');
+  const btn = $('write');
+  btn.disabled = true; btn.textContent = 'Writing… (about 30 s)';
+  try {
+    plan = await jsonOrThrow(await fetch('/api/script/plan', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({topic, url, length: Number($('length').value), handle: $('handle').value})
+    }));
+    showPlan();
+  } catch (e) {
+    showError($('write-err'), e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = plan ? 'Write again' : 'Write script';
+  }
+});
+
+function showPlan() {
+  const hooks = $('hooks');
+  hooks.replaceChildren();
+  plan.hooks.forEach((h, i) => {
+    const label = document.createElement('label');
+    label.className = 'hook' + (i === plan.chosen_hook ? ' on' : '');
+    const input = document.createElement('input');
+    input.type = 'radio'; input.name = 'hook'; input.checked = i === plan.chosen_hook;
+    input.addEventListener('change', () => pickHook(i));
+    const span = document.createElement('span');
+    const type = document.createElement('span');
+    type.className = 'type'; type.textContent = h.type + (i === plan.chosen_hook ? ' · Claude’s pick' : '');
+    span.append(type, document.createTextNode(h.text));
+    label.append(input, span);
+    hooks.appendChild(label);
+  });
+  $('title').value = plan.title || '';
+  renderBeats();
+  $('plan').style.display = 'block';
+  $('go').disabled = false;
+  $('plan').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function pickHook(i) {
+  readBeats();
+  plan.beats[0].text = plan.hooks[i].text;
+  plan.chosen_hook = i;
+  [...$('hooks').children].forEach((el, j) => el.classList.toggle('on', j === i));
+  renderBeats();
+}
+
+function renderBeats() {
+  const box = $('beats');
+  box.replaceChildren();
+  plan.beats.forEach((b, i) => {
+    const row = document.createElement('div');
+    row.className = 'beat';
+    const main = document.createElement('div');
+    const text = document.createElement('textarea');
+    text.value = b.text; text.className = 'b-text'; text.addEventListener('input', estimate);
+    const sub = document.createElement('div');
+    sub.className = 'sub';
+    const q = document.createElement('input');
+    q.type = 'text'; q.value = b.broll; q.className = 'b-broll'; q.placeholder = 'Stock footage search';
+    const os = document.createElement('input');
+    os.type = 'text'; os.value = b.on_screen; os.className = 'b-screen'; os.placeholder = 'Phrase on screen (optional)';
+    sub.append(q, os);
+    main.append(text, sub);
+    const rm = document.createElement('button');
+    rm.className = 'rm'; rm.title = 'Remove beat'; rm.textContent = '×';
+    rm.addEventListener('click', () => { readBeats(); plan.beats.splice(i, 1); renderBeats(); });
+    row.append(main, rm);
+    box.appendChild(row);
+  });
+  estimate();
+}
+
+function readBeats() {
+  plan.beats = [...$('beats').children].map(row => ({
+    text: row.querySelector('.b-text').value.trim(),
+    broll: row.querySelector('.b-broll').value.trim(),
+    on_screen: row.querySelector('.b-screen').value.trim(),
+  })).filter(b => b.text);
+}
+
+function estimate() {
+  const words = [...document.querySelectorAll('.b-text')].reduce((n, t) => n + t.value.split(/\s+/).filter(Boolean).length, 0);
+  $('est').textContent = `${words} words · about ${Math.round(words / 2.6)} s`;
+}
+
+$('add-beat').addEventListener('click', () => {
+  readBeats(); plan.beats.push({text: '', broll: '', on_screen: ''}); renderBeats();
+  const last = [...document.querySelectorAll('.b-text')].pop(); if (last) last.focus();
+});
+
+$('go').addEventListener('click', async () => {
+  readBeats();
+  if (!plan.beats.length) return;
+  plan.title = $('title').value.trim();
+  $('go').disabled = true;
+  $('results').style.display = 'none';
+  $('status').style.display = 'block';
+  $('log').replaceChildren();
+  setStage('Starting…', 2);
+  try {
+    const {job_id} = await jsonOrThrow(await fetch('/api/script/render', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({plan, voice: $('voice').value, style: $('style').value,
+        handle: $('handle').value, captions: $('captions').checked,
+        end_card: $('endcard').checked, auto_music: $('music').checked,
+        label: plan.title || 'Script reel'})
+    }));
+    watch(job_id);
+  } catch (e) {
+    setStage(e.message, 0);
+    $('go').disabled = false;
+  }
+});
+
+function setStage(text, pct) { $('stage').textContent = text; $('job-bar').style.width = pct + '%'; }
+
+function watch(id) {
+  let seen = 0;
+  clearInterval(poll);
+  poll = setInterval(async () => {
+    let d;
+    try { d = await (await fetch(`/api/jobs/${id}`)).json(); } catch { return; }
+    setStage(d.stage || 'Working…', d.progress || 0);
+    (d.log || []).slice(seen).forEach(line => {
+      const div = document.createElement('div');
+      div.textContent = line.replace(/\[\/?[a-z ]+\]/g, '');
+      $('log').appendChild(div);
+    });
+    seen = (d.log || []).length;
+    if (d.status === 'done') {
+      clearInterval(poll);
+      const name = d.output.split('/').pop();
+      $('result-video').src = `/api/output/${name}`;
+      $('download').href = `/api/output/${name}`;
+      $('download').download = name;
+      $('caption').value = d.caption || '';
+      $('status').style.display = 'none';
+      $('results').style.display = 'block';
+      $('go').disabled = false; $('go').textContent = 'Make it again';
+    } else if (d.status === 'error') {
+      clearInterval(poll);
+      setStage('Something went wrong: ' + (d.error || '').split('\n')[0], 0);
+      $('go').disabled = false;
+    }
+  }, 1500);
+}
+
+$('copy').addEventListener('click', () => {
+  navigator.clipboard.writeText($('caption').value).then(() => {
+    $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy caption', 1500);
+  });
+});
+</script>
+</body>
+</html>

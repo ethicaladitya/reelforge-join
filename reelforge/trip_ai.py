@@ -1,23 +1,20 @@
 """Claude as the trip reel's editor: rates shots, names places, writes the captions and a music brief.
 
-Sees the candidate shots as numbered contact sheets. Uses the Anthropic API when credentials
-are set (ANTHROPIC_API_KEY), otherwise the logged-in Claude Code CLI (`claude -p`).
+Sees the candidate shots as numbered contact sheets; the call itself is in claude.py.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import shutil
-import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
+from . import claude
+from .claude import MODEL  # noqa: F401  (re-exported for callers that read it)
 from .exceptions import ReelForgeError
 
 if TYPE_CHECKING:
@@ -25,7 +22,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("reelforge")
 
-MODEL = "claude-opus-5-5"
 TILE, COLS, ROWS = 320, 4, 3  # contact sheet: 12 shots of 320 px per image
 
 
@@ -112,55 +108,10 @@ def contact_sheets(shots: list[Shot], out_dir: Path) -> list[Path]:
 def direct(shots: list[Shot], tmp: Path) -> TripBrief:
     """Ask Claude to rate *shots* (in this order, ids from 1) and write the reel's words."""
     sheets = contact_sheets(shots, tmp)
-    prompt = PROMPT.format(shots=_describe(shots))
-    has_api = any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"))
-    brief = _ask_api(prompt, sheets) if has_api else _ask_cli(prompt, sheets, tmp)
+    try:
+        brief = claude.ask(PROMPT.format(shots=_describe(shots)), TripBrief, sheets)
+    except claude.ClaudeError as exc:
+        raise DirectorError(str(exc)) from exc
     if not brief.shots:
         raise DirectorError("Claude rated no shots")
     return brief
-
-
-def _ask_api(prompt: str, sheets: list[Path]) -> TripBrief:
-    import base64
-
-    import anthropic
-
-    content: list[Any] = [
-        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                     "data": base64.standard_b64encode(p.read_bytes()).decode()}}
-        for p in sheets
-    ]
-    content.append({"type": "text", "text": prompt})
-    try:
-        resp = anthropic.Anthropic().beta.messages.parse(
-            model=MODEL, max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-            output_config={"effort": "medium"},
-            messages=[{"role": "user", "content": content}],
-            output_format=TripBrief,
-        )
-    except anthropic.APIConnectionError as exc:
-        raise DirectorError(f"Couldn't reach the Anthropic API: {exc}") from exc
-    except anthropic.APIStatusError as exc:
-        raise DirectorError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
-    if resp.stop_reason == "refusal" or resp.parsed_output is None:
-        raise DirectorError(f"Claude returned no brief (stop reason {resp.stop_reason})")
-    return resp.parsed_output
-
-
-def _ask_cli(prompt: str, sheets: list[Path], tmp: Path) -> TripBrief:
-    claude = shutil.which("claude")
-    if not claude:
-        raise DirectorError("No ANTHROPIC_API_KEY and no `claude` CLI; skipping Claude")
-    files = "\n".join(str(p) for p in sheets)
-    r = subprocess.run(
-        [claude, "-p", f"Read these contact sheet images first:\n{files}\n\n{prompt}",
-         "--output-format", "json", "--json-schema", json.dumps(TripBrief.model_json_schema()),
-         "--tools", "Read", "--allowedTools", "Read", "--add-dir", str(tmp), "--model", MODEL],
-        capture_output=True, text=True, cwd=tmp, timeout=900,
-    )
-    try:
-        out = json.loads(r.stdout)
-        return TripBrief.model_validate(out["structured_output"])
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        raise DirectorError(f"claude -p gave no brief: {(r.stderr or r.stdout)[-300:]}") from exc

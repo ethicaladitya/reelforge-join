@@ -176,6 +176,13 @@ class AudioConfig(BaseModel):
     voice_cleanup: bool = False  # de-rumble, denoise, EQ, compress and de-ess the voice
 
 
+class ReviewConfig(BaseModel):
+    enabled: bool = True     # Claude checks the hook and pacing and writes the post caption
+    hook_title: bool = True  # burn Claude's short hook line over the opening seconds
+    broll: bool = True       # cut away to Pexels stock footage at a few moments (PEXELS_API_KEY)
+    broll_max: int = 3
+
+
 class EndCardConfig(BaseModel):
     enabled: bool = True
     text: str = "Follow for more."
@@ -244,6 +251,7 @@ class ReelForgeConfig(BaseModel):
     logo: LogoConfig = Field(default_factory=LogoConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
     clips: ClipsConfig = Field(default_factory=ClipsConfig)
     trip: TripConfig = Field(default_factory=TripConfig)
 
