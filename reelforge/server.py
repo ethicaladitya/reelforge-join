@@ -284,10 +284,19 @@ def _get_user(request: Request) -> dict[str, Any] | None:
     return request.session.get("user")
 
 
+def _allowed(user: dict[str, Any]) -> bool:
+    """ALLOWED_EMAILS (comma-separated) limits who can use the app; unset means anyone."""
+    allowed = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",")
+               if e.strip()}
+    return not allowed or str(user.get("email", "")).lower() in allowed
+
+
 def _require_user(request: Request) -> dict[str, Any]:
     user = _get_user(request)
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    if not _allowed(user):
+        raise HTTPException(status_code=403, detail="This account isn't allowed here")
     return user
 
 
@@ -297,7 +306,25 @@ def _require_user_page(request: Request) -> dict[str, Any]:
     if not user:
         path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         raise _LoginRedirect(path)
+    if not _allowed(user):
+        raise HTTPException(status_code=403, detail="This account isn't allowed here")
     return user
+
+
+# Claude calls cost money: cap how often one account can ask for a script.
+_PLAN_LIMIT, _PLAN_WINDOW = 20, 3600.0
+_plan_calls: dict[str, list[float]] = {}
+
+
+def _rate_limited(uid: str) -> bool:
+    now = time.time()
+    with _job_lock:
+        calls = [t for t in _plan_calls.get(uid, []) if now - t < _PLAN_WINDOW]
+        limited = len(calls) >= _PLAN_LIMIT
+        if not limited:
+            calls.append(now)
+        _plan_calls[uid] = calls
+    return limited
 
 
 class _LoginRedirect(Exception):
@@ -2371,7 +2398,9 @@ async def list_library(request: Request) -> list[dict[str, Any]]:
         return []
 
     reels = []
-    for p in sorted(out_dir.glob("reel_*.mp4"), key=lambda f: f.stat().st_mtime, reverse=True):
+    reel_files = [p for p in out_dir.glob("reel_*.mp4")
+                  if not p.stem.endswith(("_4x5", "_1x1"))]  # extra formats ride with their reel
+    for p in sorted(reel_files, key=lambda f: f.stat().st_mtime, reverse=True):
         stat = p.stat()
         job_meta: dict[str, Any] = {}
         short = p.stem.replace("reel_", "").removeprefix("trip-").removeprefix("script-")[:8]
@@ -2382,6 +2411,8 @@ async def list_library(request: Request) -> list[dict[str, Any]]:
                     break
         reels.append({
             "filename": p.name,
+            "extras": {f: f"{p.stem}_{f.replace(':', 'x')}.mp4" for f in ("4:5", "1:1")
+                       if (p.parent / f"{p.stem}_{f.replace(':', 'x')}.mp4").exists()},
             "size_mb": round(stat.st_size / 1024 / 1024, 1),
             "created_at": stat.st_mtime,
             "label": job_meta.get("label", p.stem),
@@ -2645,6 +2676,8 @@ async def script_plan(request: Request, payload: ScriptPlanRequest) -> dict[str,
         raise HTTPException(status_code=400, detail="Pick a length of 10-90 seconds")
     if len(payload.topic) > 2000 or len(payload.url) > 2000:
         raise HTTPException(status_code=400, detail="That's too long")
+    if _rate_limited(user["sub"]):
+        raise HTTPException(status_code=429, detail="That's a lot of scripts this hour; try later")
     from .script_mode import write_plan
 
     try:

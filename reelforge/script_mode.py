@@ -146,7 +146,11 @@ def html_to_text(html: str) -> tuple[str, str]:
 
 
 def _check_public(url: str) -> None:
-    """Refuse anything but http(s) to a public address (the server fetches this for a user)."""
+    """Refuse anything but http(s) to a public address (the server fetches this for a user).
+
+    The connection is checked again after it opens (see _peer_is_public), so a hostname that
+    resolves differently the second time (DNS rebinding) can't slip through.
+    """
     u = urlparse(url)
     if u.scheme not in ("http", "https") or not u.hostname:
         raise ScriptError("Use an http(s) link")
@@ -160,10 +164,21 @@ def _check_public(url: str) -> None:
             raise ScriptError("That link points at a private address")
 
 
+def _peer_is_public(r: httpx.Response) -> bool:
+    stream = r.extensions.get("network_stream")
+    peer = stream.get_extra_info("server_addr") if stream else None
+    if not peer:
+        return True  # can't tell (e.g. a test transport); the pre-check already ran
+    return ipaddress.ip_address(peer[0]).is_global
+
+
 def _get(url: str, client: httpx.Client) -> httpx.Response:
     for _ in range(4):  # follow redirects by hand so every hop is checked
         _check_public(url)
-        r = client.get(url)
+        with client.stream("GET", url) as r:
+            if not _peer_is_public(r):
+                raise ScriptError("That link points at a private address")
+            r.read()
         if r.is_redirect and "location" in r.headers:
             url = urljoin(url, r.headers["location"])
             continue

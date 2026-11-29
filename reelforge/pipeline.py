@@ -148,11 +148,13 @@ class ReelPipeline:
                     with StepLogger("Fetch B-roll", log):
                         cutaways = fetch_cutaways(picks, self.cfg, tmp / "broll", self.verbose)
 
+            has_card = False
             if end_card_on:
                 with StepLogger("Render end card", log):
                     ec = self._end_card(clips[-1].path, tmp)
                     if ec:
                         clips.append(ec)
+                        has_card = True
 
             title = self.hook_title or (
                 review.review.hook_title
@@ -172,7 +174,7 @@ class ReelPipeline:
                 texts[fmt] = paths
 
             starts = self._timeline_starts(clips)
-            cut_times = starts[1:-1] if end_card_on else starts[1:]
+            cut_times = starts[1:-1] if has_card else starts[1:]
             accents = plan_accents(title=bool(title.strip()) and self.cfg.sfx.enabled,
                                    cutaway_starts=[c.start for c in cutaways],
                                    cut_times=cut_times, on_cuts=self.cfg.sfx.on_cuts)
@@ -204,9 +206,14 @@ class ReelPipeline:
             if credit:
                 self.output_path.with_name(f"{self.output_path.stem}_credits.txt").write_text(
                     credit + "\n", encoding="utf-8")
-                if caption_path:  # CC BY needs the credit where the reel is posted
+                # CC BY needs the credit where the reel is posted, review or not.
+                if caption_path:
                     caption_path.write_text(caption_path.read_text() + f"\n{credit}\n",
                                             encoding="utf-8")
+                else:
+                    caption_path = self.output_path.with_name(
+                        f"{self.output_path.stem}_caption.txt")
+                    caption_path.write_text(credit + "\n", encoding="utf-8")
 
         word_count = sum(len(c.transcript.all_words) for c in clips if c.transcript is not None)
         console.print(f"\n[bold green]✔ Reel rendered:[/bold green] {self.output_path}")

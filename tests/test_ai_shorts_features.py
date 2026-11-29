@@ -241,3 +241,48 @@ def test_script_render_validates_and_starts_a_job(users_dir: Path,
 def test_render_payload_review_shortcuts() -> None:
     o = server.RenderPayload(clips=["a"], review=True, hook_title=False, broll=False).overrides()
     assert o["review"] == {"enabled": True, "hook_title": False, "broll": False}
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_allowed_emails_limits_who_can_use_the_app(users_dir: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    def client(email: str) -> TestClient:
+        session = base64.b64encode(json.dumps(
+            {"user": {"sub": email, "name": "x", "email": email}}).encode())
+        cookie = itsdangerous.TimestampSigner(server._get_session_secret()).sign(session).decode()
+        return TestClient(server.app, cookies={"session": cookie})
+
+    monkeypatch.setenv("ALLOWED_EMAILS", "owner@example.com, Team@Example.com")
+    assert client("owner@example.com").get("/api/jobs").status_code == 200
+    assert client("team@example.com").get("/api/jobs").status_code == 200
+    assert client("stranger@example.com").get("/api/jobs").status_code == 403
+    monkeypatch.delenv("ALLOWED_EMAILS")
+    assert client("stranger@example.com").get("/api/jobs").status_code == 200
+
+
+def test_script_plan_is_rate_limited(users_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(script_mode, "write_plan", lambda *a, **k: _plan())
+    monkeypatch.setattr(server, "_PLAN_LIMIT", 2)
+    monkeypatch.setattr(server, "_plan_calls", {})
+    c = _client("bob")
+    codes = [c.post("/api/script/plan", json={"topic": "x"}).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+
+
+def test_elevenlabs_voice_id_is_validated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from reelforge import tts
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    with pytest.raises(tts.TTSError):
+        tts._eleven("hi", tmp_path / "a.mp3", "../../v1/user")
+
+
+def test_library_folds_extra_formats_into_their_reel(users_dir: Path) -> None:
+    out = users_dir / "alice" / "reels"
+    out.mkdir(parents=True)
+    for name in ("reel_aaaa1111.mp4", "reel_aaaa1111_4x5.mp4", "reel_aaaa1111_1x1.mp4"):
+        (out / name).write_bytes(b"x")
+    items = _client("alice").get("/api/library").json()
+    assert [i["filename"] for i in items] == ["reel_aaaa1111.mp4"]
+    assert items[0]["extras"] == {"4:5": "reel_aaaa1111_4x5.mp4", "1:1": "reel_aaaa1111_1x1.mp4"}

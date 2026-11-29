@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import wave
 from pathlib import Path
@@ -125,6 +126,8 @@ def _eleven(text: str, out: Path, voice: str) -> None:
     if not key:
         raise TTSError("ElevenLabs needs ELEVENLABS_API_KEY in .env")
     vid = voice or os.environ.get("ELEVENLABS_VOICE_ID") or ELEVEN_DEFAULT_VOICE
+    if not re.fullmatch(r"[A-Za-z0-9]{8,40}", vid):  # it goes into the URL path
+        raise TTSError(f"Not an ElevenLabs voice id: {vid!r}")
     try:
         r = httpx.post(ELEVEN_URL.format(voice=vid), timeout=120,
                        params={"output_format": "mp3_44100_128"},
