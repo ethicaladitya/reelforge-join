@@ -9,7 +9,7 @@
 # Fonts are looked up by family name: system fonts, or any .ttf/.otf you
 # drop into assets/fonts/. The families below ship with macOS.
 
-# Your current look: bold white captions, yellow keywords, fade cuts.
+# The default: bold white captions, yellow keywords, hard cuts that punch in, clean grade.
 classic: {}
 
 # Premium & minimal: calm, warm, understated. Small light type, slow drift.

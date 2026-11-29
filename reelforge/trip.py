@@ -25,7 +25,7 @@ from rich.table import Table
 from .captions import CaptionBlock, generate_ass
 from .config import ReelForgeConfig
 from .exceptions import NoClipsFoundError, RenderError
-from .ffmpeg_utils import loudnorm_filter, probe, require_ffmpeg, run_ffmpeg, scale_pad_filter
+from .ffmpeg_utils import HDR_TO_SDR, HDR_TRANSFERS, loudnorm_filter, probe, require_ffmpeg, run_ffmpeg, scale_pad_filter
 from .framing import subject_x
 from .logger import StepLogger, console
 from .look import build_look_filter
@@ -40,7 +40,6 @@ log = logging.getLogger("reelforge")
 BASE_DIR = Path(__file__).parent.parent
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif"}
-HDR_TRANSFERS = {"arib-std-b67", "smpte2084"}
 
 SAMPLE_FPS = 4      # video frames scored per second
 CHUNK = 6.0         # long videos are split into candidate shots of this many seconds
@@ -49,12 +48,6 @@ PHOTO_LIVELY = 0.3  # photos have no motion; this is their stand-in for the moti
 DUP_DIFF = 8.0      # mean 16x16 grey difference below which two shots count as duplicates
 AI_CANDIDATES = 48  # most shots Claude sees (four contact sheets)
 AI_FLOOR = 4        # shots Claude rates below this never fill a slot; the reel gets shorter
-
-HDR_TO_SDR = (
-    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-    "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
-)
-
 
 @dataclass
 class Shot:

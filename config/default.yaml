@@ -4,7 +4,7 @@ brand:
     enabled: true
     text: "Follow for practical WordPress tips."
     duration: 2.5
-    font_size: 54
+    font_size: 60
 
 captions:
   enabled: true
@@ -16,9 +16,10 @@ captions:
     color: "#FFFFFF"
     stroke_color: "#000000"
     stroke_width: 4
-  position: 0.78         # 0.0 = top, 1.0 = bottom (as fraction of height)
+  position: 0.72         # 0.0 = top, 1.0 = bottom; 0.72 clears Reels/TikTok/Shorts UI
   max_chars_per_line: 22
-  words_per_block: 4     # words shown simultaneously
+  words_per_block: 4     # most words per page (3 for fast talkers); pages end at sentence ends
+  animation: pop         # each page springs in; the spoken word takes the highlight colour
   highlight:
     enabled: true
     color: "#FFD400"
@@ -41,22 +42,39 @@ captions:
       - website
       - disappear
 
+sfx:
+  enabled: true           # synthesized accents: a pop on the hook title, whooshes into B-roll
+  on_cuts: false          # also a soft whoosh on every other cut (Script mode turns this on)
+  level: 0.5
+
+review:
+  enabled: true           # Claude checks the hook and pacing and writes the post caption
+  hook_title: true        # Claude's short hook line on screen over the opening seconds
+  broll: true             # cut away to Pexels stock footage at a few moments (needs PEXELS_API_KEY)
+  broll_max: 3
+
 music:
-  enabled: false
-  path: null
-  volume: 0.05
-  duck_volume: 0.02       # volume during speech
-  fade_in: 1.0
-  fade_out: 2.0
+  enabled: true           # a bed under every reel, ducked under the voice
+  path: null              # a specific song; the web UI upload and --music set this
+  library: "assets/music" # royalty-free tracks you drop here; one is picked per reel
+  free: true              # else a free CC0 / CC BY instrumental from Openverse, credited in the caption
+  mood: chill             # Openverse search word: chill, upbeat, ambient, electronic, acoustic…
+  generate: none          # none | acestep | lyria (paid): only when the steps above found nothing
+  bpm: 92
+  level: -24.0            # music LUFS before ducking; the voice sits at audio.loudness_target
+  duck_db: 8.0            # how far the music dips while someone speaks
+  fade_in: 0.5
+  fade_out: 1.5
 
 zoom:
   enabled: true
-  scale: 1.05
-  interval: 4.0           # seconds between zoom pulses
-  duration: 2.0           # seconds per zoom
+  scale: 1.04             # slow drift across the reel
+  interval: 4.0
+  duration: 2.0
+  punch_in: 1.08          # every other cut (clip or jump cut) punches in by this much
 
 transitions:
-  type: "fade"            # none | fade | dissolve | dip_to_black
+  type: "none"            # none (hard cuts) | fade | dissolve | dip_to_black | flash
   duration: 0.25
 
 silence:
@@ -64,6 +82,9 @@ silence:
   threshold_db: -40       # dB level considered silence
   min_silence_ms: 300     # minimum silence duration to trim
   pad_ms: 80              # silence to leave at clip edges
+  cut_pauses: true        # jump-cut pauses inside clips too
+  max_pause_ms: 350       # pauses longer than this get cut down (0.35 s reads natural)
+  pause_pad_ms: 110       # breathing room left either side of a cut
 
 watermark:
   enabled: true
@@ -86,16 +107,27 @@ output:
   fps: 30
   codec: "libx264"
   crf: 18                 # 0–51; lower = better quality
-  preset: "slow"          # ultrafast | fast | medium | slow | veryslow
+  preset: "veryfast"      # ultrafast | veryfast | fast | medium | slow; faster = bigger file, same CRF quality
   pixel_format: "yuv420p"
   audio_codec: "aac"
   audio_bitrate: "192k"
+  audio_rate: 48000
+  profile: "high"         # H.264 High@4.2, bt709, +faststart: what Instagram, TikTok and Shorts expect
+  level: "4.2"
+  maxrate: "12M"
+  bufsize: "24M"
+  extra_formats: []       # also export "4:5" and/or "1:1" for feed posts, captions refitted
   fit: "crop"             # pad (black bars) | crop (fill, centre-crop) | blur (blurred fill)
 
 audio:
-  loudness_target: -14.0  # LUFS (EBU R128 / streaming standard)
+  loudness_target: -14.0  # LUFS, the final master (EBU R128 / social standard)
   true_peak: -1.0
   lra: 11.0
+  voice_cleanup: true     # de-rumble, denoise, EQ, compress and de-ess the voice
+
+look:
+  grade: clean            # none | clean | warm | cream | punchy | cool | mono
+  sharpen: 0.4
 
 clips:
   directory: "clips"

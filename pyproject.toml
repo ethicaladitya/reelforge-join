@@ -28,6 +28,7 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "anthropic>=2.3.0",
     "pyobjc-framework-Vision>=11; sys_platform == 'darwin'",
+    "kokoro-onnx>=0.4",
 ]
 
 [project.optional-dependencies]

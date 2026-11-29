@@ -12,6 +12,9 @@ from pydantic import BaseModel, Field, field_validator
 # Sub-models
 # ---------------------------------------------------------------------------
 
+MUSIC_ENGINES = ("none", "acestep", "lyria")
+EXTRA_FORMATS = {"4:5": (4, 5), "1:1": (1, 1)}  # cropped from the 9:16 edit, captions refitted
+
 
 class FontConfig(BaseModel):
     family: str = "Montserrat-Bold"
@@ -43,7 +46,8 @@ class CaptionConfig(BaseModel):
     box: bool = False            # draw a translucent box behind each caption
     box_color: str = "#000000"
     box_opacity: float = 0.55
-    animation: str = "none"      # none | pop | fade
+    animation: str = "none"      # none | pop | fade: how each caption page enters
+    active_word: bool = True     # the word being spoken takes the highlight colour
     fonts_dir: str = "assets/fonts"  # drop .ttf/.otf files here to use them by family name
 
     @field_validator("animation")
@@ -56,12 +60,34 @@ class CaptionConfig(BaseModel):
 
 
 class MusicConfig(BaseModel):
-    enabled: bool = False
-    path: str | None = None
-    volume: float = 0.05
-    duck_volume: float = 0.02
-    fade_in: float = 1.0
-    fade_out: float = 2.0
+    enabled: bool = True     # a bed under every reel: your song, the library, free music, generated
+    path: str | None = None  # a specific song (the upload, or --music)
+    library: str = "assets/music"  # drop royalty-free tracks here; one is picked per reel
+    free: bool = True        # else a CC0 / CC BY instrumental from Openverse (credited)
+    mood: str = "chill"      # Openverse search word: chill, upbeat, ambient, electronic, acoustic…
+    generate: str = "none"   # none | acestep | lyria: only if the steps above found nothing
+    prompt: str = (
+        "minimal modern instrumental bed for a spoken social video, soft muted drums, warm keys, "
+        "round subtle bass, steady and unobtrusive, no lead melody"
+    )
+    bpm: int = 92
+    level: float = -24.0     # music loudness in LUFS before ducking (voice sits at audio.loudness_target)
+    duck_db: float = 8.0     # how far the music dips while someone speaks
+    fade_in: float = 0.5
+    fade_out: float = 1.5
+
+    @field_validator("generate")
+    @classmethod
+    def validate_generate(cls, v: str) -> str:
+        if v not in MUSIC_ENGINES:
+            raise ValueError(f"music.generate must be one of {MUSIC_ENGINES}")
+        return v
+
+
+class SfxConfig(BaseModel):
+    enabled: bool = True     # synthesized accents: a pop on the hook title, whooshes into cutaways
+    on_cuts: bool = False    # also a soft whoosh on every other cut (Script mode turns this on)
+    level: float = 0.5       # 0-1; 0.5 sits well under the voice
 
 
 class ZoomConfig(BaseModel):
@@ -73,14 +99,15 @@ class ZoomConfig(BaseModel):
 
 
 class LookConfig(BaseModel):
-    grade: str = "none"    # none | warm | cream | punchy | cool | mono
+    grade: str = "none"    # none | clean | warm | cream | punchy | cool | mono
     vignette: bool = False
     grain: int = 0         # film grain strength, 0–20
+    sharpen: float = 0.0   # 0–1.5; a little survives Instagram's re-encode better
 
     @field_validator("grade")
     @classmethod
     def validate_grade(cls, v: str) -> str:
-        allowed = {"none", "warm", "cream", "punchy", "cool", "mono"}
+        allowed = {"none", "clean", "warm", "cream", "punchy", "cool", "mono"}
         if v not in allowed:
             raise ValueError(f"look.grade must be one of {allowed}")
         return v
@@ -104,6 +131,9 @@ class SilenceConfig(BaseModel):
     threshold_db: float = -40.0
     min_silence_ms: int = 300
     pad_ms: int = 80
+    cut_pauses: bool = False  # also cut pauses inside a clip (jump cuts)
+    max_pause_ms: int = 450   # pauses longer than this are cut down
+    pause_pad_ms: int = 120   # breathing room kept either side of a cut pause
 
 
 class WatermarkConfig(BaseModel):
@@ -129,11 +159,25 @@ class OutputConfig(BaseModel):
     fps: int = 30
     codec: str = "libx264"
     crf: int = 18
-    preset: str = "slow"
+    preset: str = "veryfast"  # the server is CPU-starved; CRF still sets the quality
     pixel_format: str = "yuv420p"
     audio_codec: str = "aac"
     audio_bitrate: str = "192k"
+    audio_rate: int = 48000
+    profile: str = "high"
+    level: str = "4.2"
+    maxrate: str = "12M"     # caps bitrate spikes; Instagram/TikTok/Shorts re-encode above this anyway
+    bufsize: str = "24M"
     fit: str = "crop"  # pad | crop | blur — how non-vertical clips fill the 9:16 frame
+    extra_formats: list[str] = Field(default_factory=list)  # also export "4:5" and/or "1:1"
+
+    @field_validator("extra_formats")
+    @classmethod
+    def validate_formats(cls, v: list[str]) -> list[str]:
+        bad = [f for f in v if f not in EXTRA_FORMATS]
+        if bad:
+            raise ValueError(f"output.extra_formats: {bad} not in {list(EXTRA_FORMATS)}")
+        return list(dict.fromkeys(v))
 
     @field_validator("fit")
     @classmethod
@@ -149,6 +193,13 @@ class AudioConfig(BaseModel):
     true_peak: float = -1.0
     lra: float = 11.0
     voice_cleanup: bool = False  # de-rumble, denoise, EQ, compress and de-ess the voice
+
+
+class ReviewConfig(BaseModel):
+    enabled: bool = True     # Claude checks the hook and pacing and writes the post caption
+    hook_title: bool = True  # burn Claude's short hook line over the opening seconds
+    broll: bool = True       # cut away to Pexels stock footage at a few moments (PEXELS_API_KEY)
+    broll_max: int = 3
 
 
 class EndCardConfig(BaseModel):
@@ -168,8 +219,6 @@ class ClipsConfig(BaseModel):
     sort: str = "alphabetical"
     extensions: list[str] = Field(default_factory=lambda: [".mp4", ".mov", ".webm", ".mkv"])
 
-
-MUSIC_ENGINES = ("none", "acestep", "lyria")
 
 
 class TripConfig(BaseModel):
@@ -221,6 +270,8 @@ class ReelForgeConfig(BaseModel):
     logo: LogoConfig = Field(default_factory=LogoConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
+    sfx: SfxConfig = Field(default_factory=SfxConfig)
     clips: ClipsConfig = Field(default_factory=ClipsConfig)
     trip: TripConfig = Field(default_factory=TripConfig)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import CaptionConfig
@@ -26,12 +26,14 @@ def _hex_to_ass(color: str, opacity: float = 1.0) -> str:
     return f"&H{alpha:02X}{b}{g}{r}"
 
 
-# Instagram's UI covers the top ~7% and bottom ~20% of a reel.
+# Instagram's UI covers the top ~7% and bottom ~20% of a reel, and the like/comment rail sits
+# at the right edge; side margins of 110 px keep captions out of it.
 SAFE_TOP, SAFE_BOTTOM = 0.10, 0.80
 
 _ANIMATIONS = {
     "none": "",
-    "pop": r"{\fscx70\fscy70\t(0,110,\fscx108\fscy108)\t(110,180,\fscx100\fscy100)}",
+    # A short overshoot (86% → 104% → 100%) reads as a spring without bouncing around.
+    "pop": r"{\fscx86\fscy86\t(0,90,\fscx104\fscy104)\t(90,170,\fscx100\fscy100)}",
     "fade": r"{\fad(120,0)}",
 }
 
@@ -57,23 +59,30 @@ class CaptionBlock:
 
 
 def build_caption_blocks(transcript: Transcript, cfg: CaptionConfig) -> list[CaptionBlock]:
-    """Group transcript words into display blocks (N words per block)."""
-    all_words = transcript.all_words
-    if not all_words:
+    """Group words into caption pages.
+
+    A page holds at most ``words_per_block`` words (one fewer for fast talkers, over ~3 words
+    a second), always closes at the end of a sentence, and breaks early across a long pause,
+    so a page never straddles two thoughts.
+    """
+    words = transcript.all_words
+    if not words:
         return []
+    spoken = max(words[-1].end - words[0].start, 0.1)
+    n = cfg.words_per_block
+    if len(words) / spoken > 3.0:
+        n = max(2, n - 1)
 
     blocks: list[CaptionBlock] = []
-    n = cfg.words_per_block
-
-    for i in range(0, len(all_words), n):
-        group = all_words[i : i + n]
-        blocks.append(
-            CaptionBlock(
-                words=group,
-                start=group[0].start,
-                end=group[-1].end,
-            )
-        )
+    page: list[Word] = []
+    for i, w in enumerate(words):
+        page.append(w)
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        sentence_end = w.text.rstrip().endswith((".", "!", "?"))
+        long_gap = nxt is not None and nxt.start - w.end > 0.6
+        if len(page) >= n or sentence_end or long_gap or nxt is None:
+            blocks.append(CaptionBlock(words=page, start=page[0].start, end=page[-1].end))
+            page = []
     return blocks
 
 
@@ -92,8 +101,8 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_family},{font_size},{primary},{secondary},{outline},{back},{bold},0,0,0,100,100,0,0,{border_style},{stroke_w},{shadow},2,60,60,{margin_v},1
-Style: Highlight,{font_family},{font_size},{highlight},{secondary},{outline},{back},{bold},0,0,0,100,100,0,0,{border_style},{stroke_w},{shadow},2,60,60,{margin_v},1
+Style: Default,{font_family},{font_size},{primary},{secondary},{outline},{back},{bold},0,0,0,100,100,0,0,{border_style},{stroke_w},{shadow},2,110,110,{margin_v},1
+Style: Highlight,{font_family},{font_size},{highlight},{secondary},{outline},{back},{bold},0,0,0,100,100,0,0,{border_style},{stroke_w},{shadow},2,110,110,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -149,30 +158,36 @@ def generate_ass(
     keywords = {k.lower() for k in cfg.highlight.keywords}
     lines: list[str] = []
 
-    for block in blocks:
-        # Build one dialogue line per block; words that are keywords get
-        # inline override tags to switch to highlight colour.
-        parts: list[str] = []
-        for word in block.words:
-            clean = re.sub(r"[^\w]", "", word.text).lower()
-            shown = word.text.upper() if cfg.uppercase else word.text
-            is_number = cfg.highlight.numbers and any(c.isdigit() for c in word.text)
-            if cfg.highlight.enabled and (clean in keywords or is_number):
-                parts.append(
-                    f"{{\\c{highlight}}}{shown}{{\\c{primary}}}"
-                )
-            else:
-                parts.append(shown)
+    def word_text(word: Word, active: bool) -> str:
+        clean = re.sub(r"[^\w]", "", word.text).lower()
+        shown = word.text.upper() if cfg.uppercase else word.text
+        is_number = cfg.highlight.numbers and any(c.isdigit() for c in word.text)
+        if active or (cfg.highlight.enabled and (clean in keywords or is_number)):
+            return f"{{\\c{highlight}}}{shown}{{\\c{primary}}}"
+        return shown
 
-        text = _ANIMATIONS[cfg.animation] + " ".join(parts)
-        t_start = _seconds_to_ass_time(block.start)
-        t_end = _seconds_to_ass_time(block.end)
-
-        # Alignment 8 = top-centre; 2 = bottom-centre
-        # We use MarginV to push up from the bottom.
-        lines.append(
-            f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{text}"
-        )
+    for b, block in enumerate(blocks):
+        # How long the page stays up: until the next page starts, at most 0.6 s past its last word.
+        next_start = blocks[b + 1].start if b + 1 < len(blocks) else block.end + 0.6
+        page_end = max(block.end, min(next_start, block.end + 0.6))
+        if not cfg.active_word or len(block.words) == 1:
+            spans = [(block.start, page_end, -1)]
+        else:
+            # One event per spoken word: it keeps the highlight until the next word starts,
+            # so nothing flickers in the gaps between words.
+            spans = []
+            for i, w in enumerate(block.words):
+                start = block.start if i == 0 else w.start
+                end = block.words[i + 1].start if i + 1 < len(block.words) else page_end
+                spans.append((start, max(end, start + 0.04), i))
+        for k, (start, end, active) in enumerate(spans):
+            text = " ".join(word_text(w, i == active) for i, w in enumerate(block.words))
+            if k == 0:  # only the page's first event animates in
+                text = _ANIMATIONS[cfg.animation] + text
+            lines.append(
+                f"Dialogue: 0,{_seconds_to_ass_time(start)},{_seconds_to_ass_time(end)},"
+                f"Default,,0,0,0,,{text}"
+            )
 
     output_path.write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
     log.debug("Wrote ASS file: %s (%d events)", output_path.name, len(lines))

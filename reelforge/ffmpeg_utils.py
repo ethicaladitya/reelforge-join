@@ -228,3 +228,62 @@ def scale_pad_filter(width: int, height: int, fit: str = "pad", x_centre: float 
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
     )
+
+
+# iPhone and Pixel HDR video (HLG or PQ) looks grey and flat once squeezed into 8-bit SDR
+# without a tone map.
+HDR_TRANSFERS = {"arib-std-b67", "smpte2084"}
+HDR_TO_SDR = (
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+)
+
+# Intermediate files between stages: near-lossless video and PCM audio in Matroska, so the
+# only lossy encode that matters is the final export. ultrafast keeps the server's 2 vCPUs
+# free for the export; at CRF 14 the files are big but visually lossless.
+INTERMEDIATE_ARGS = [
+    "-c:v", "libx264", "-crf", "14", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+]
+
+
+def export_video_args(o: Any) -> list[str]:
+    """Final H.264 settings for Instagram Reels, TikTok and YouTube Shorts.
+
+    High profile, yuv420p, bt709 tags, constant frame rate, a 2-second GOP and a bitrate cap.
+    *o* is an OutputConfig.
+    """
+    args = [
+        "-c:v", o.codec, "-crf", str(o.crf), "-preset", o.preset, "-pix_fmt", o.pixel_format,
+        "-r", str(o.fps), "-fps_mode", "cfr", "-g", str(o.fps * 2), "-bf", "2",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-color_range", "tv",
+    ]
+    if o.codec == "libx264":
+        args += ["-profile:v", o.profile, "-level:v", o.level]
+    if o.maxrate:
+        args += ["-maxrate", o.maxrate, "-bufsize", o.bufsize or o.maxrate]
+    return args
+
+
+def export_audio_args(o: Any) -> list[str]:
+    """AAC stereo at 48 kHz. *o* is an OutputConfig."""
+    return ["-c:a", o.audio_codec, "-b:a", o.audio_bitrate, "-ar", str(o.audio_rate), "-ac", "2"]
+
+
+def measure_loudness(args: list[str]) -> dict[str, float]:
+    """Run FFmpeg *args* (inputs and a filter ending in ``loudnorm=print_format=json``) to a
+    null output and return the measured input_i / input_tp / input_lra / input_thresh / offset.
+    """
+    ffmpeg, _ = require_ffmpeg()
+    cmd = [ffmpeg, "-hide_banner", "-nostats", "-y"] + args + ["-f", "null", "-"]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RenderError(f"Loudness measurement failed:\n{result.stderr[-2000:]}")
+    start = result.stderr.rfind("{")
+    end = result.stderr.rfind("}")
+    if start < 0 or end < start:
+        raise RenderError("Loudness measurement printed no stats")
+    data = json.loads(result.stderr[start:end + 1])
+    return {k: float(data[k]) for k in
+            ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}

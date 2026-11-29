@@ -119,6 +119,7 @@ def test_apply_brief_lets_claude_decide() -> None:
     assert "#goa #beach" in caption_text(brief)
 
 
+@pytest.mark.ffmpeg
 @pytest.mark.parametrize("transition", ["none", "flash"])
 def test_trip_renders_beat_length_reel(tmp_path: Path, transition: str) -> None:
     dump = tmp_path / "dump"
@@ -197,6 +198,7 @@ def test_subject_x_finds_the_subject(tmp_path: Path) -> None:
     assert x is not None and x > 0.6
 
 
+@pytest.mark.ffmpeg
 def test_subject_x_stays_inside_a_clip_shorter_than_its_slot(tmp_path: Path) -> None:
     from reelforge.trip import _subject_x
 
