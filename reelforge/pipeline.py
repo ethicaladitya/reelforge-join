@@ -349,7 +349,10 @@ class ReelPipeline:
         if not clean:
             return None
         cap = self.cfg.captions.model_copy(deep=True)
-        cap.position, cap.animation, cap.highlight.enabled = 0.24, "pop", False
+        # Above the eyes: in a talking head the face starts around 20% down the frame.
+        # Bottom of the title sits at 18% (9:16) or 20% (4:5, 1:1) of the height.
+        tall = (height or self.cfg.output.height) / (width or self.cfg.output.width) > 1.5
+        cap.position, cap.animation, cap.highlight.enabled = (0.18 if tall else 0.2), "pop", False
         cap.active_word = False
         cap.font.size = int(cap.font.size * 1.1)
         cap.box, cap.box_color, cap.box_opacity = True, "#101014", 0.6
@@ -438,8 +441,9 @@ class ReelPipeline:
             w, h = sizes[fmt]
             chain = []
             if (w, h) != (o.width, o.height):
-                # Faces sit a little above centre in talking-head framing.
-                chain.append(f"crop={w}:{h}:(iw-{w})/2:(ih-{h})*0.42")
+                # Faces sit high in a vertical talking head: crop from near the top so the
+                # head keeps its headroom and the title has space above the eyes.
+                chain.append(f"crop={w}:{h}:(iw-{w})/2:(ih-{h})*0.25")
             for path in texts.get(fmt, []):
                 ass = f"ass=filename='{path}'"
                 if fonts_dir.is_dir():
