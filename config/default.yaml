@@ -86,7 +86,7 @@ output:
   fps: 30
   codec: "libx264"
   crf: 18                 # 0–51; lower = better quality
-  preset: "slow"          # ultrafast | fast | medium | slow | veryslow
+  preset: "veryfast"      # ultrafast | veryfast | fast | medium | slow; faster = bigger file, same CRF quality
   pixel_format: "yuv420p"
   audio_codec: "aac"
   audio_bitrate: "192k"

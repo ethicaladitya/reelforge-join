@@ -30,6 +30,16 @@ class MusicGenError(ReelForgeError):
     """The music generator is not set up or failed."""
 
 
+def available_engines() -> list[str]:
+    """Generators that are set up on this machine, so the UI only offers ones that can run."""
+    engines = []
+    if (_ACESTEP_DIR / ".venv" / "bin" / "python").exists():
+        engines.append("acestep")
+    if os.environ.get("GEMINI_API_KEY"):
+        engines.append("lyria")
+    return engines
+
+
 def generate_music(engine: str, prompt: str, bpm: int, seconds: float, out_dir: Path) -> Path:
     """An instrumental of at least *seconds* in the mood of *prompt*, at about *bpm*."""
     out_dir.mkdir(parents=True, exist_ok=True)

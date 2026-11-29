@@ -129,7 +129,7 @@ class OutputConfig(BaseModel):
     fps: int = 30
     codec: str = "libx264"
     crf: int = 18
-    preset: str = "slow"
+    preset: str = "veryfast"  # the server is CPU-starved; CRF still sets the quality
     pixel_format: str = "yuv420p"
     audio_codec: str = "aac"
     audio_bitrate: str = "192k"

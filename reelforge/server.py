@@ -288,7 +288,8 @@ def _require_user_page(request: Request) -> dict[str, Any]:
     """For HTML pages — raises redirect instead of 401."""
     user = _get_user(request)
     if not user:
-        raise _LoginRedirect(str(request.url))
+        path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        raise _LoginRedirect(path)
     return user
 
 
@@ -310,6 +311,88 @@ async def lifespan(app: FastAPI):  # type: ignore[type-arg]
 app = FastAPI(title="Reel Editor", version="0.1.0", lifespan=lifespan)
 app.add_middleware(SessionMiddleware, secret_key=_get_session_secret(), max_age=30 * 24 * 3600)
 
+UI_DIR = Path(__file__).parent / "ui"
+DOCS_DIR = BASE_DIR / "docs"
+# Only the static folder is public: theme CSS and the favicon, nothing that needs a login.
+app.mount("/static", StaticFiles(directory=UI_DIR / "static"), name="static")
+
+# Shared <head> extras and top bar for every signed-in page. Pages hold <!--HEAD--> and <!--NAV-->.
+_HEAD = """<link rel="icon" href="/static/favicon.svg" type="image/svg+xml"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&display=swap"/>
+<link rel="stylesheet" href="/static/theme.css?v=3"/>"""
+
+_NAV_ITEMS = [
+    ("render", "/render", "Talking head",
+     '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>'),
+    ("trip", "/trip", "Trip",
+     '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>'),
+    ("library", "/library", "Library",
+     '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/>'
+     '<rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+    ("settings", "/settings", "Settings",
+     '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65'
+     ' 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33'
+     'l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65'
+     ' 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0'
+     ' 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06'
+     '.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+]
+
+BRAND_MARK = ('<span class="brand-mark"><svg viewBox="0 0 24 24" fill="#fff">'
+              '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/>'
+              '</svg></span>')
+
+
+def _nav(active: str) -> str:
+    tabs = "".join(
+        f'<a href="{href}"{" class=active aria-current=page" if key == active else ""}>'
+        f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'
+        f' stroke-linejoin="round">{icon}</svg>{label}</a>'
+        for key, href, label, icon in _NAV_ITEMS
+    )
+    return f"""<header class="topbar">
+  <a class="brand" href="/render">{BRAND_MARK}<span class="brand-name">Reel Editor</span></a>
+  <nav class="tabs">{tabs}</nav>
+  <div class="user-chip">
+    <img id="nav-avatar" alt="" hidden referrerpolicy="no-referrer"/><span class="avatar-fallback" id="nav-initial"></span>
+    <span id="nav-name"></span><a href="/auth/logout">Sign out</a>
+  </div>
+</header>
+<script>
+fetch('/api/me').then(r => r.json()).then(u => {{
+  const name = (u.name || '').trim();
+  document.getElementById('nav-name').textContent = name.split(' ')[0];
+  document.getElementById('nav-initial').textContent = (name[0] || '?').toUpperCase();
+  if (u.picture) {{
+    const img = document.getElementById('nav-avatar');
+    img.onload = () => {{ img.hidden = false; document.getElementById('nav-initial').remove(); }};
+    img.src = u.picture;
+  }}
+}}).catch(() => {{}});
+</script>"""
+
+
+def _app_page(html: str, active: str) -> HTMLResponse:
+    return HTMLResponse(html.replace("<!--HEAD-->", _HEAD, 1).replace("<!--NAV-->", _nav(active), 1))
+
+
+# The marketing pages. In production nginx serves docs/ directly; these make local runs match.
+_DOC_PAGES = {"privacy", "terms", "support"}
+
+
+@app.get("/", include_in_schema=False)
+async def landing_page() -> FileResponse:
+    return FileResponse(DOCS_DIR / "index.html")
+
+
+@app.get("/{page}.html", include_in_schema=False)
+async def doc_page(page: str) -> FileResponse:
+    if page not in _DOC_PAGES:
+        raise HTTPException(status_code=404)
+    return FileResponse(DOCS_DIR / f"{page}.html")
+
 
 # ---------------------------------------------------------------------------
 # Exception handler for login redirects
@@ -321,7 +404,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa
 
 @app.exception_handler(_LoginRedirect)
 async def _login_redirect_handler(request: Request, exc: _LoginRedirect) -> RedirectResponse:
-    return RedirectResponse(f"/auth/login?next={exc.next_url}")
+    from urllib.parse import quote
+
+    return RedirectResponse(f"/auth/login?next={quote(exc.next_url, safe='/')}")
 
 
 # ---------------------------------------------------------------------------
@@ -333,462 +418,226 @@ UI_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Reel Editor</title>
+<title>Talking-head reel · Reel Editor</title>
+<!--HEAD-->
 <style>
-  :root {
-    --bg: #0f0f13;
-    --surface: #1a1a23;
-    --surface2: #23232f;
-    --accent: #FFD400;
-    --accent2: #ff6b35;
-    --text: #f0f0f5;
-    --muted: #7a7a90;
-    --border: #2e2e3e;
-    --success: #4ade80;
-    --error: #f87171;
-    --radius: 12px;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
+  .layout { max-width: 1240px; margin: 0 auto; padding: 32px 28px 64px;
+            display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .side { position: sticky; top: 88px; display: flex; flex-direction: column; gap: 16px; }
+  @media (max-width: 960px) {
+    .layout { grid-template-columns: 1fr; padding: 20px 16px 48px; }
+    .side { position: static; }
   }
 
-  /* Header */
-  header {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 18px 32px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface);
-  }
-  header .logo {
-    font-size: 22px;
-    font-weight: 800;
-    letter-spacing: -0.5px;
-  }
-  header .logo span { color: var(--accent); }
-  header .tagline { font-size: 13px; color: var(--muted); margin-left: 4px; }
-  header nav { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-  header nav a {
-    font-size: 13px; font-weight: 600; color: var(--muted);
-    text-decoration: none; padding: 6px 14px; border-radius: 8px;
-    border: 1px solid var(--border); transition: all 0.15s;
-  }
-  header nav a:hover { color: var(--accent); border-color: var(--accent); }
-  header .badge {
-    font-size: 11px;
-    background: var(--accent);
-    color: #000;
-    padding: 3px 8px;
-    border-radius: 20px;
-    font-weight: 700;
-    letter-spacing: 0.3px;
-  }
-
-  /* Layout */
-  main {
-    flex: 1;
-    display: grid;
-    grid-template-columns: 1fr 380px;
-    gap: 0;
-    height: calc(100vh - 63px);
-  }
-  .left-panel { padding: 28px 32px; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; }
-  .right-panel { border-left: 1px solid var(--border); background: var(--surface); padding: 28px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
-
-  /* Cards */
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 20px;
-  }
-  .card-title {
-    font-size: 13px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.8px;
-    color: var(--muted);
-    margin-bottom: 14px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  /* Drop zone */
-  #drop-zone {
-    border: 2px dashed var(--border);
-    border-radius: var(--radius);
-    padding: 40px 24px;
-    text-align: center;
-    cursor: pointer;
-    transition: all 0.2s;
-    background: var(--surface2);
-  }
-  #drop-zone.drag-over { border-color: var(--accent); background: rgba(255,212,0,0.05); }
-  #drop-zone .drop-icon { font-size: 40px; margin-bottom: 10px; }
-  #drop-zone p { color: var(--muted); font-size: 14px; }
-  #drop-zone strong { color: var(--text); }
+  #drop-zone { padding: 40px 24px; }
+  #drop-zone strong { display: block; font-size: 16px; margin-bottom: 4px; }
+  #drop-zone p { color: var(--muted); font-size: 13.5px; }
+  .formats { margin-top: 12px; font-size: 12px; color: var(--muted); }
   #file-input { display: none; }
 
-  /* Clip list */
-  #clip-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  #clip-list-header { display: none; align-items: center; justify-content: space-between; margin: 18px 0 10px; }
+  #clip-count { font-size: 13px; font-weight: 700; color: var(--text2); }
+  #sort-btn { padding: 6px 12px; font-size: 12.5px; }
+  #sort-btn.on { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
+  #clip-list { display: flex; flex-direction: column; gap: 8px; }
   .clip-item {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    background: var(--surface2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    font-size: 13px;
+    display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    cursor: grab; transition: border-color 0.15s, box-shadow 0.15s;
   }
-  .clip-item .clip-icon { font-size: 18px; flex-shrink: 0; }
-  .clip-item .clip-name { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-  .clip-item .clip-size { color: var(--muted); font-size: 11px; flex-shrink: 0; }
-  .clip-item .clip-remove { cursor: pointer; color: var(--muted); font-size: 16px; padding: 2px 6px; border-radius: 4px; border: none; background: none; color: var(--error); flex-shrink: 0; }
-  .clip-item .clip-remove:hover { background: rgba(248,113,113,0.12); }
-  .clip-item .clip-order {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--accent);
-    color: #000;
-    font-size: 11px;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
+  .clip-item:hover { border-color: var(--border2); box-shadow: var(--shadow-sm); }
+  .clip-item.dragging { opacity: 0.45; }
+  .clip-item.drag-target { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(242, 84, 45, 0.15); }
+  .clip-grip { color: var(--border2); display: flex; flex-shrink: 0; }
+  .clip-order {
+    width: 26px; height: 26px; border-radius: 8px; flex-shrink: 0; display: grid; place-items: center;
+    background: var(--accent-soft); color: var(--accent-ink); font-size: 12px; font-weight: 800;
   }
+  .clip-name { flex: 1; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .clip-size { color: var(--muted); font-size: 12px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .clip-remove { border: none; background: none; color: var(--muted); cursor: pointer; padding: 6px; border-radius: 8px; display: flex; }
+  .clip-remove:hover { background: var(--error-soft); color: var(--error); }
 
-  /* Settings */
-  .setting-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
-  .setting-row label { font-size: 12px; color: var(--muted); font-weight: 600; }
-  .setting-row input[type=text],
-  .setting-row input[type=number],
-  .setting-row select {
-    background: var(--surface2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    color: var(--text);
-    padding: 8px 10px;
-    font-size: 13px;
-    width: 100%;
-    outline: none;
-    transition: border-color 0.15s;
+  .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
+  @media (max-width: 640px) { .settings-grid { grid-template-columns: 1fr; } }
+  .setting-row { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .setting-row.full { grid-column: 1 / -1; }
+  .setting-row > label { font-size: 12.5px; font-weight: 600; color: var(--text2); }
+  .setting-row input[type=text], .setting-row select { width: 100%; }
+  .color-field { display: flex; gap: 8px; align-items: center; }
+  .color-swatch { width: 38px; height: 38px; border-radius: 10px; border: 1px solid var(--border2); flex-shrink: 0; background: #FFD400; }
+  .toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+             margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--border); }
+  .toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer;
+    padding: 11px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface2);
+    font-size: 13.5px; font-weight: 600;
   }
-  .setting-row input:focus,
-  .setting-row select:focus { border-color: var(--accent); }
-  .setting-row input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
-  .toggle-row { flex-direction: row; align-items: center; justify-content: space-between; }
+  .toggle small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+  #music-drop { padding: 14px; font-size: 13.5px; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 8px; }
+  #music-drop svg { width: 18px; height: 18px; flex-shrink: 0; }
+  #music-drop.has-file { border-style: solid; border-color: var(--success); background: var(--success-soft); color: var(--success); font-weight: 600; }
 
-  /* Music */
-  #music-drop {
-    border: 2px dashed var(--border);
-    border-radius: 8px;
-    padding: 16px;
-    text-align: center;
-    cursor: pointer;
-    font-size: 13px;
-    color: var(--muted);
-    transition: all 0.2s;
+  #progress-panel, #output-panel { display: none; }
+  #progress-panel.visible, #output-panel.visible { display: block; }
+  .progress-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  #progress-pct { font-size: 13px; font-weight: 700; color: var(--text2); font-variant-numeric: tabular-nums; }
+  #stage-label { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+  #output-video { width: 100%; border-radius: 12px; background: #000; max-height: 540px; display: block; }
+  .output-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .output-actions .btn { padding: 9px 8px; font-size: 13px; }
+  .steps-list { list-style: none; display: flex; flex-direction: column; gap: 12px; }
+  .steps-list li { display: flex; gap: 12px; align-items: flex-start; font-size: 13.5px; color: var(--text2); }
+  .steps-list .n {
+    width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
+    background: var(--surface2); border: 1px solid var(--border); font-size: 12px; font-weight: 700;
   }
-  #music-drop.has-file { border-color: var(--success); color: var(--success); }
-  #music-drop.drag-over { border-color: var(--accent); }
-
-  /* Render button */
-  #render-btn {
-    width: 100%;
-    padding: 14px;
-    background: var(--accent);
-    color: #000;
-    border: none;
-    border-radius: var(--radius);
-    font-size: 15px;
-    font-weight: 800;
-    cursor: pointer;
-    letter-spacing: 0.3px;
-    transition: all 0.15s;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-  }
-  #render-btn:hover { background: #ffe033; transform: translateY(-1px); }
-  #render-btn:disabled { background: var(--border); color: var(--muted); transform: none; cursor: not-allowed; }
-
-  /* Progress */
-  #progress-panel { display: none; }
-  #progress-panel.visible { display: block; }
-  .progress-bar-wrap { background: var(--surface2); border-radius: 999px; height: 8px; overflow: hidden; margin: 10px 0; }
-  .progress-bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 999px; transition: width 0.4s ease; width: 0%; }
-  .stage-label { font-size: 13px; color: var(--muted); }
-  .log-box {
-    background: #0a0a0e;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px;
-    height: 180px;
-    overflow-y: auto;
-    font-family: "SF Mono", "Fira Code", monospace;
-    font-size: 11px;
-    color: #a0a0b8;
-    line-height: 1.6;
-  }
-  .log-box .log-line { white-space: pre-wrap; word-break: break-all; }
-  .log-box .log-error { color: var(--error); }
-  .log-box .log-success { color: var(--success); }
-
-  /* Output video */
-  #output-panel { display: none; }
-  #output-panel.visible { display: block; }
-  #output-video {
-    width: 100%;
-    border-radius: var(--radius);
-    background: #000;
-    max-height: 400px;
-  }
-  .output-actions { display: flex; gap: 8px; margin-top: 10px; }
-  .btn-secondary {
-    flex: 1;
-    padding: 10px;
-    background: var(--surface2);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    text-align: center;
-    text-decoration: none;
-    transition: all 0.15s;
-  }
-  .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
-
-  /* Status pill */
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 999px;
-  }
-  .status-pill.running { background: rgba(255,212,0,0.15); color: var(--accent); }
-  .status-pill.done { background: rgba(74,222,128,0.15); color: var(--success); }
-  .status-pill.error { background: rgba(248,113,113,0.15); color: var(--error); }
-  .pulse { animation: pulse 1.2s ease-in-out infinite; }
-  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-  /* Drag handles */
-  .clip-item { cursor: grab; }
-  .clip-item.dragging { opacity: 0.4; }
-  .clip-item.drag-target { border-color: var(--accent); }
-
-  /* Empty state */
-  .empty-state { text-align: center; padding: 32px 0; color: var(--muted); font-size: 13px; }
-
-  /* Responsive */
-  @media (max-width: 900px) {
-    main { grid-template-columns: 1fr; }
-    .right-panel { border-left: none; border-top: 1px solid var(--border); }
-  }
+  .tip { font-size: 12.5px; color: var(--muted); margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .tip code { font-family: var(--mono); font-size: 12px; background: var(--surface2); padding: 1px 5px; border-radius: 5px; }
 </style>
 </head>
 <body>
+<!--NAV-->
 
-<header>
-  <div class="logo">Reel<span>Forge</span></div>
-  <div class="tagline">AI clips → polished vertical reels</div>
-  <nav>
-    <a href="/render" style="color:var(--accent);border-color:var(--accent);">Render</a>
-    <a href="/trip">Trip</a>
-    <a href="/library">Library</a>
-    <a href="/settings">Settings</a>
-    <a href="/auth/logout" id="nav-user" title="Sign out" style="display:flex;align-items:center;gap:6px;">
-      <img id="nav-avatar" src="" width="22" height="22" style="border-radius:50%;display:none"/>
-      <span id="nav-name"></span> · Sign out
-    </a>
-  </nav>
-</header>
-<script>
-fetch('/api/me').then(r=>r.json()).then(u=>{
-  document.getElementById('nav-name').textContent = u.name.split(' ')[0];
-  const img = document.getElementById('nav-avatar');
-  if(u.picture){img.src=u.picture;img.style.display='';}
-}).catch(()=>{});
-</script>
+<div class="layout">
+  <div class="col">
+    <div class="page-head">
+      <h1>Talking-head reel</h1>
+      <p>Drop your clips in order. Reel Editor trims the silences, adds word-by-word captions,
+        evens out the audio and cuts it all into a 1080×1920 reel.</p>
+    </div>
 
-<main>
-  <!-- LEFT: Clips + Settings -->
-  <div class="left-panel">
-
-    <!-- Drop zone -->
-    <div>
-      <div class="card-title">🎬 Input Clips</div>
-      <div id="drop-zone">
-        <div class="drop-icon">📁</div>
-        <p><strong>Drop video clips here</strong></p>
-        <p style="margin-top:6px">or click to browse · MP4, MOV, WebM, MKV</p>
-        <p style="margin-top:8px;font-size:12px">Files appear in the order you drop them — drag rows to reorder</p>
+    <div class="card">
+      <div class="card-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="M7 3v18M17 3v18M2 8h5M2 16h5M17 8h5M17 16h5"/></svg>
+        Clips
+      </div>
+      <div id="drop-zone" class="dropzone">
+        <div class="drop-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M20 16v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3"/></svg></div>
+        <strong>Drop video clips here</strong>
+        <p>or click to browse your files</p>
+        <div class="formats">MP4 · MOV · WebM · MKV &nbsp;·&nbsp; drag rows to reorder</div>
       </div>
       <input type="file" id="file-input" multiple accept=".mp4,.mov,.webm,.mkv"/>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;margin-bottom:4px;min-height:28px;" id="clip-list-header" style="display:none">
-        <span style="font-size:11px;color:var(--muted);" id="clip-count"></span>
-        <button id="sort-btn" onclick="toggleSort()" style="font-size:11px;font-weight:600;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--muted);cursor:pointer;transition:all 0.15s;">⇅ Auto-sort</button>
+      <div id="clip-list-header">
+        <span id="clip-count"></span>
+        <button id="sort-btn" class="btn" onclick="toggleSort()">Sort by name</button>
       </div>
       <div id="clip-list"></div>
     </div>
 
-    <!-- Settings -->
     <div class="card">
-      <div class="card-title">⚙️ Settings</div>
-
-      <div class="setting-row">
-        <label>Brand Handle</label>
-        <input type="text" id="s-handle" value="@ethicaladitya" placeholder="@yourhandle"/>
+      <div class="card-title">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+        Look &amp; captions
       </div>
-
-      <div class="setting-row">
-        <label>Style</label>
-        <select id="s-style">
-          <option value="classic" selected>Classic — bold captions, yellow keywords</option>
-          <option value="premium">Premium &amp; minimal — calm, warm, light type</option>
-          <option value="editorial">Magazine editorial — serif, cream film look</option>
-          <option value="kinetic">Bold &amp; kinetic — huge pop-in words, punch-ins</option>
-          <option value="clean">Phone-native clean — captions on a soft card</option>
-        </select>
+      <div class="settings-grid">
+        <div class="setting-row">
+          <label for="s-style">Style</label>
+          <select id="s-style">
+            <option value="classic" selected>Classic, bold captions</option>
+            <option value="premium">Premium &amp; minimal</option>
+            <option value="editorial">Magazine editorial</option>
+            <option value="kinetic">Bold &amp; kinetic</option>
+            <option value="clean">Phone-native clean</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="s-fit">Landscape clips</label>
+          <select id="s-fit">
+            <option value="crop" selected>Crop to fill the screen</option>
+            <option value="blur">Whole frame, blurred fill</option>
+            <option value="pad">Black bars</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="s-handle">Your handle</label>
+          <input type="text" id="s-handle" value="@ethicaladitya" placeholder="@yourhandle"/>
+        </div>
+        <div class="setting-row">
+          <label for="s-transition">Transition</label>
+          <select id="s-transition">
+            <option value="" selected>Style default</option>
+            <option value="fade">Fade</option>
+            <option value="dissolve">Cross dissolve</option>
+            <option value="dip_to_black">Dip to black</option>
+            <option value="none">None</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="s-model">Caption accuracy</label>
+          <select id="s-model">
+            <option value="tiny">Fastest (tiny)</option>
+            <option value="base" selected>Fast, good accuracy (base)</option>
+            <option value="small">Better accuracy (small)</option>
+            <option value="medium">High accuracy, slower (medium)</option>
+            <option value="large-v3">Best accuracy, slowest (large-v3)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="s-highlight-color">Keyword colour</label>
+          <div class="color-field">
+            <span class="color-swatch" id="hl-swatch"></span>
+            <input type="text" id="s-highlight-color" value="#FFD400" placeholder="#FFD400"/>
+          </div>
+        </div>
+        <div class="setting-row full">
+          <label for="s-keywords">Words to highlight <span class="muted" style="font-weight:500">(comma-separated)</span></label>
+          <input type="text" id="s-keywords" value="WordPress,Backup,Security,Hack,Malware,Plugin,Speed,SSL,Database"/>
+        </div>
+        <div class="setting-row full">
+          <label>Background music <span class="muted" style="font-weight:500">(optional)</span></label>
+          <div id="music-drop" class="dropzone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Drop an MP3 or WAV, or click to browse</span></div>
+          <input type="file" id="music-input" accept=".mp3,.wav,.aac,.m4a" style="display:none"/>
+        </div>
       </div>
-
-      <div class="setting-row">
-        <label>Landscape clips</label>
-        <select id="s-fit">
-          <option value="crop" selected>Crop to fill — speaker fills the screen</option>
-          <option value="blur">Blurred fill — keep the whole frame</option>
-          <option value="pad">Black bars</option>
-        </select>
+      <div class="toggles">
+        <label class="toggle"><span>Captions<small>Word-by-word subtitles</small></span><input type="checkbox" class="switch" id="s-captions" checked/></label>
+        <label class="toggle"><span>Zoom effects<small>Slow push-ins</small></span><input type="checkbox" class="switch" id="s-zoom" checked/></label>
+        <label class="toggle"><span>Watermark<small>Your handle on screen</small></span><input type="checkbox" class="switch" id="s-watermark" checked/></label>
+        <label class="toggle"><span>End card<small>Closing follow card</small></span><input type="checkbox" class="switch" id="s-endcard" checked/></label>
       </div>
-
-      <div class="setting-row">
-        <label>Whisper Model</label>
-        <select id="s-model">
-          <option value="tiny">tiny — fastest, lower accuracy</option>
-          <option value="base" selected>base — fast, good accuracy ✓</option>
-          <option value="small">small — medium speed, better accuracy</option>
-          <option value="medium">medium — slower, high accuracy</option>
-          <option value="large-v3">large-v3 — best accuracy, slow</option>
-        </select>
-      </div>
-
-      <div class="setting-row">
-        <label>Transition</label>
-        <select id="s-transition">
-          <option value="" selected>Style default</option>
-          <option value="fade">Fade</option>
-          <option value="dissolve">Cross Dissolve</option>
-          <option value="dip_to_black">Dip to Black</option>
-          <option value="none">None</option>
-        </select>
-      </div>
-
-      <div class="setting-row toggle-row">
-        <label>Captions</label>
-        <input type="checkbox" id="s-captions" checked/>
-      </div>
-
-      <div class="setting-row toggle-row">
-        <label>Zoom Effects</label>
-        <input type="checkbox" id="s-zoom" checked/>
-      </div>
-
-      <div class="setting-row toggle-row">
-        <label>Watermark</label>
-        <input type="checkbox" id="s-watermark" checked/>
-      </div>
-
-      <div class="setting-row toggle-row">
-        <label>End Card</label>
-        <input type="checkbox" id="s-endcard" checked/>
-      </div>
-
-      <div class="setting-row">
-        <label>Highlight Color</label>
-        <input type="text" id="s-highlight-color" value="#FFD400" placeholder="#FFD400"/>
-      </div>
-
-      <div class="setting-row">
-        <label>Highlight Keywords (comma-separated)</label>
-        <input type="text" id="s-keywords" value="WordPress,Backup,Security,Hack,Malware,Plugin,Speed,SSL,Database"/>
-      </div>
-
-      <!-- Music -->
-      <div class="setting-row" style="margin-top:6px">
-        <label>Background Music (optional)</label>
-        <div id="music-drop">🎵 Drop MP3/WAV here or click to browse</div>
-        <input type="file" id="music-input" accept=".mp3,.wav,.aac,.m4a" style="display:none"/>
-      </div>
-
     </div>
-
   </div>
 
-  <!-- RIGHT: Render + Output -->
-  <div class="right-panel">
+  <aside class="side">
+    <button id="render-btn" class="btn btn-primary btn-lg" onclick="startRender()">Render reel</button>
 
-    <div>
-      <button id="render-btn" onclick="startRender()">
-        ▶ Render Reel
-      </button>
+    <div class="card" id="progress-panel">
+      <div class="progress-top">
+        <span id="status-pill" class="pill running"><span class="dot"></span><span id="status-text">Running</span></span>
+        <span id="progress-pct">0%</span>
+      </div>
+      <div id="stage-label">Starting…</div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      <details class="log-details" id="log-details"><summary>Show details</summary><div class="log" id="log-box"></div></details>
     </div>
 
-    <!-- Progress -->
-    <div id="progress-panel">
+    <div class="card" id="output-panel">
       <div class="card-title">
-        <span id="status-pill" class="status-pill running">
-          <span class="pulse">●</span> <span id="status-text">Running</span>
-        </span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+        Your reel is ready
       </div>
-      <div class="stage-label" id="stage-label">Starting…</div>
-      <div class="progress-bar-wrap">
-        <div class="progress-bar-fill" id="progress-fill"></div>
-      </div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:8px" id="progress-pct">0%</div>
-      <div class="log-box" id="log-box"></div>
-    </div>
-
-    <!-- Output -->
-    <div id="output-panel">
-      <div class="card-title">✅ Output</div>
       <video id="output-video" controls playsinline></video>
       <div class="output-actions">
-        <a id="download-btn" class="btn-secondary" download="final_reel.mp4">⬇ Download</a>
-        <a href="/library" class="btn-secondary">📚 Library</a>
-        <button class="btn-secondary" onclick="resetUI()">🔄 New Reel</button>
+        <a id="download-btn" class="btn btn-primary" download="final_reel.mp4">Download</a>
+        <a href="/library" class="btn">Library</a>
+        <button class="btn" onclick="resetUI()">New reel</button>
       </div>
     </div>
 
-    <!-- Help -->
     <div class="card" id="help-card">
-      <div class="card-title">💡 Quick Start</div>
-      <ol style="font-size:13px;color:var(--muted);padding-left:18px;line-height:2">
-        <li>Drop your clips (01_hook.mp4, 02_…)</li>
-        <li>Adjust settings if needed</li>
-        <li>Click <strong style="color:var(--accent)">Render Reel</strong></li>
-        <li>Watch the magic happen</li>
-        <li>Download your reel</li>
+      <div class="card-title">How it works</div>
+      <ol class="steps-list">
+        <li><span class="n">1</span><span>Drop your clips, then drag them into order</span></li>
+        <li><span class="n">2</span><span>Pick a style and the words to highlight</span></li>
+        <li><span class="n">3</span><span>Render, then download or publish from your Library</span></li>
       </ol>
+      <div class="tip">Tip: name clips <code>01_hook.mp4</code>, <code>02_…</code> and press “Sort by name”.</div>
     </div>
-
-  </div>
-</main>
+  </aside>
+</div>
 
 <script>
 // ─────────────────────────────────────────────
@@ -836,18 +685,13 @@ function addFiles(files) {
 function toggleSort() {
   autoSort = !autoSort;
   const btn = document.getElementById('sort-btn');
-  if (autoSort) {
-    clips.sort((a, b) => naturalKey(a.name).localeCompare(naturalKey(b.name)));
-    btn.style.color = 'var(--accent)';
-    btn.style.borderColor = 'var(--accent)';
-    btn.textContent = '⇅ Auto-sort ON';
-  } else {
-    btn.style.color = 'var(--muted)';
-    btn.style.borderColor = 'var(--border)';
-    btn.textContent = '⇅ Auto-sort';
-  }
+  if (autoSort) clips.sort((a, b) => naturalKey(a.name).localeCompare(naturalKey(b.name)));
+  btn.classList.toggle('on', autoSort);
+  btn.textContent = autoSort ? 'Sorted by name' : 'Sort by name';
   renderClipList();
 }
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function renderClipList() {
   const list = document.getElementById('clip-list');
@@ -864,11 +708,11 @@ function renderClipList() {
     <div class="clip-item" draggable="true" data-idx="${i}"
          ondragstart="dragStart(event,${i})" ondragover="dragOver(event,${i})"
          ondrop="dragDrop(event,${i})" ondragleave="dragLeave(event)">
+      <span class="clip-grip"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg></span>
       <div class="clip-order">${i+1}</div>
-      <div class="clip-icon">🎬</div>
-      <div class="clip-name" title="${c.name}">${c.name}</div>
+      <div class="clip-name" title="${esc(c.name)}">${esc(c.name)}</div>
       <div class="clip-size">${fmtSize(c.size)}</div>
-      <button class="clip-remove" onclick="removeClip(${i})">✕</button>
+      <button class="clip-remove" onclick="removeClip(${i})" aria-label="Remove clip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     </div>
   `).join('');
 }
@@ -917,9 +761,14 @@ musicDrop.addEventListener('drop', e => {
 function setMusic(file) {
   if (!file) return;
   musicFile = file;
-  musicDrop.textContent = `🎵 ${file.name}`;
+  musicDrop.querySelector('span').textContent = file.name;
   musicDrop.classList.add('has-file');
 }
+
+const hlInput = document.getElementById('s-highlight-color');
+const paintSwatch = () => { document.getElementById('hl-swatch').style.background = hlInput.value; };
+hlInput.addEventListener('input', paintSwatch);
+paintSwatch();
 
 // ─────────────────────────────────────────────
 // Render
@@ -935,7 +784,7 @@ async function startRender() {
 
   const btn = document.getElementById('render-btn');
   btn.disabled = true;
-  btn.textContent = '⏳ Uploading clips…';
+  btn.textContent = 'Uploading clips…';
 
   // Show progress panel
   document.getElementById('progress-panel').classList.add('visible');
@@ -952,7 +801,7 @@ async function startRender() {
     // 2. Upload music (if any)
     let musicName = null;
     if (musicFile) {
-      btn.textContent = '⏳ Uploading music…';
+      btn.textContent = 'Uploading music…';
       musicName = await uploadMusic();
     }
 
@@ -960,7 +809,7 @@ async function startRender() {
     const config = buildConfigOverrides();
 
     // 4. Submit job
-    btn.textContent = '⏳ Starting render…';
+    btn.textContent = 'Starting render…';
     const label = clips.map(c => c.name.replace(/\.\w+$/, '')).join(' · ').slice(0, 60);
     const resp = await fetch('/api/render', {
       method: 'POST',
@@ -977,7 +826,7 @@ async function startRender() {
     if (!resp.ok) throw new Error(job.detail || 'Failed to start job');
 
     currentJobId = job.job_id;
-    btn.textContent = '🎬 Rendering…';
+    btn.textContent = 'Rendering…';
 
     // 5. Connect WebSocket for live updates
     connectWS(job.job_id);
@@ -986,7 +835,7 @@ async function startRender() {
     setStatus('error');
     appendLog(`ERROR: ${err.message}`, 'error');
     btn.disabled = false;
-    btn.textContent = '▶ Render Reel';
+    btn.textContent = 'Render reel';
   }
 }
 
@@ -1139,7 +988,7 @@ function handleUpdate(data) {
     }
     const btn = document.getElementById('render-btn');
     btn.disabled = false;
-    btn.textContent = '▶ Render Another';
+    btn.textContent = 'Render another';
   }
 
   if (data.status === 'error') {
@@ -1147,7 +996,7 @@ function handleUpdate(data) {
     if (data.error) appendLog(data.error, 'error');
     const btn = document.getElementById('render-btn');
     btn.disabled = false;
-    btn.textContent = '▶ Render Reel';
+    btn.textContent = 'Render reel';
   }
 }
 
@@ -1161,23 +1010,22 @@ function setProgress(pct, stage) {
 }
 
 function setStatus(s) {
-  const pill = document.getElementById('status-pill');
-  pill.className = 'status-pill ' + s;
-  const icons = { running: '●', done: '✓', error: '✗', pending: '⏳' };
-  const labels = { running: 'Running', done: 'Done', error: 'Error', pending: 'Pending' };
-  const icon = icons[s] || '●';
-  const label = labels[s] || s;
-  const pulse = s === 'running' ? 'class="pulse"' : '';
-  pill.innerHTML = `<span ${pulse}>${icon}</span> <span>${label}</span>`;
+  const labels = { running: 'Rendering', done: 'Done', error: 'Failed', pending: 'Queued' };
+  document.getElementById('status-pill').className = 'pill ' + s;
+  document.getElementById('status-text').textContent = labels[s] || s;
 }
 
 function appendLog(line, type) {
+  // Lines carry rich-console markup like [step]…[/step]; use it for colour, then strip it.
+  if (!type && /\[(success)\]/.test(line)) type = 'success';
+  if (!type && /\[(error)\]/.test(line)) type = 'error';
   const box = document.getElementById('log-box');
   const div = document.createElement('div');
   div.className = 'log-line' + (type ? ' log-'+type : '');
-  div.textContent = line;
+  div.textContent = line.replace(/\[\/?[a-z ]+\]/g, '');
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  if (type === 'error') document.getElementById('log-details').open = true;
 }
 
 function clearLog() {
@@ -1202,8 +1050,8 @@ function onRenderDone(outputPath) {
 
   const btn = document.getElementById('render-btn');
   btn.disabled = false;
-  btn.textContent = '▶ Render Another';
-  setProgress(100, 'Complete!');
+  btn.textContent = 'Render another';
+  setProgress(100, 'Done');
 }
 
 function resetUI() {
@@ -1216,8 +1064,8 @@ function resetUI() {
   document.getElementById('progress-panel').classList.remove('visible');
   document.getElementById('help-card').style.display = '';
   document.getElementById('render-btn').disabled = false;
-  document.getElementById('render-btn').textContent = '▶ Render Reel';
-  document.getElementById('music-drop').textContent = '🎵 Drop MP3/WAV here or click to browse';
+  document.getElementById('render-btn').textContent = 'Render reel';
+  document.querySelector('#music-drop span').textContent = 'Drop an MP3 or WAV, or click to browse';
   document.getElementById('music-drop').classList.remove('has-file');
 }
 </script>
@@ -1229,7 +1077,7 @@ function resetUI() {
 @app.get("/render", response_class=HTMLResponse)
 async def render_page(request: Request) -> HTMLResponse:
     _require_user_page(request)
-    return HTMLResponse(UI_HTML)
+    return _app_page(UI_HTML, "render")
 
 
 # ---------------------------------------------------------------------------
@@ -1241,71 +1089,144 @@ LOGIN_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Reel Editor — Sign in</title>
+<title>Sign in · Reel Editor</title>
+<!--HEAD-->
 <style>
-  :root { --bg:#0f0f13; --surface:#1a1a23; --accent:#FFD400; --text:#f0f0f5; --muted:#7a7a90; --border:#2e2e3e; --radius:12px; }
-  * { box-sizing:border-box; margin:0; padding:0; }
-  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-         background:var(--bg); color:var(--text); min-height:100vh;
-         display:flex; align-items:center; justify-content:center; }
-  .card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
-          padding:48px 40px; max-width:380px; width:90%; text-align:center; }
-  .logo { font-size:32px; font-weight:900; margin-bottom:8px; }
-  .logo span { color:var(--accent); }
-  .tagline { font-size:14px; color:var(--muted); margin-bottom:36px; }
-  .signin-btn {
-    display:inline-flex; align-items:center; gap:12px;
-    padding:14px 24px; border-radius:10px;
-    background:#fff; color:#1f1f1f; font-size:15px; font-weight:600;
-    border:none; cursor:pointer; text-decoration:none; transition:opacity 0.15s;
-    width:100%; justify-content:center;
+  body { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); min-height: 100vh; }
+  .showcase {
+    position: relative; overflow: hidden; padding: 40px 48px; color: #fff;
+    display: flex; flex-direction: column; justify-content: space-between;
+    background: radial-gradient(120% 90% at 0% 0%, #ff8a3d 0%, transparent 55%),
+                radial-gradient(100% 80% at 100% 100%, #ffb020 0%, transparent 50%),
+                linear-gradient(150deg, #f2542d, #d63c1a);
   }
-  .signin-btn:hover { opacity:0.9; }
-  .signin-btn svg { flex-shrink:0; }
-  .not-configured { font-size:13px; color:var(--muted); margin-top:24px;
-                    padding:14px; border:1px solid var(--border); border-radius:8px; }
-  .not-configured code { color:var(--accent); font-size:12px; }
+  .showcase .brand { color: #fff; }
+  .showcase .brand-mark { background: rgba(255, 255, 255, 0.2); box-shadow: none; }
+  .pitch { position: relative; z-index: 1; }
+  .pitch h1 { font-family: var(--font-display); font-size: clamp(30px, 3.4vw, 44px); line-height: 1.08;
+              letter-spacing: -0.03em; margin-bottom: 14px; max-width: 16ch; }
+  .pitch p { font-size: 16px; opacity: 0.9; max-width: 42ch; line-height: 1.55; }
+  .points { list-style: none; display: grid; gap: 10px; margin-top: 26px; }
+  .points li { display: flex; gap: 10px; align-items: center; font-size: 14.5px; font-weight: 500; }
+  .points li span { width: 24px; height: 24px; border-radius: 50%; background: rgba(255, 255, 255, 0.2);
+                    display: grid; place-items: center; flex-shrink: 0; }
+  .phones { position: absolute; right: -50px; bottom: -150px; display: flex; gap: 18px; transform: rotate(-8deg); pointer-events: none; opacity: 0.95; }
+  .phone { width: 140px; aspect-ratio: 9/19; border-radius: 26px; background: #1a1714; padding: 6px;
+           box-shadow: 0 30px 60px rgba(80, 20, 0, 0.35); }
+  .phone:nth-child(2) { transform: translateY(-50px); }
+  .screen { width: 100%; height: 100%; border-radius: 21px; overflow: hidden; position: relative; }
+  .s1 { background: linear-gradient(180deg, #7dd3fc, #fde68a 60%, #fb923c); }
+  .s2 { background: linear-gradient(180deg, #fbcfe8, #c4b5fd 55%, #312e81); }
+  .screen .cap { position: absolute; left: 10px; right: 10px; bottom: 26px; text-align: center; font-weight: 800;
+                 font-size: 13px; color: #fff; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }
+  .screen .cap b { color: #ffd400; }
+  .screen .bar { position: absolute; left: 10px; right: 10px; bottom: 12px; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.35); }
+  .screen .bar i { display: block; height: 100%; width: 40%; border-radius: 3px; background: #fff; animation: play 6s linear infinite; }
+  @keyframes play { from { width: 0; } to { width: 100%; } }
+  .foot { font-size: 12.5px; opacity: 0.8; position: relative; }
+
+  .panel { display: grid; place-items: center; padding: 40px 24px; }
+  .signin { width: 100%; max-width: 380px; }
+  .signin h2 { font-family: var(--font-display); font-size: 28px; letter-spacing: -0.02em; margin-bottom: 6px; }
+  .signin > p { color: var(--muted); margin-bottom: 28px; font-size: 15px; }
+  .signin-btn {
+    display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%;
+    padding: 14px 20px; border-radius: 12px; border: 1px solid var(--border2); background: var(--surface);
+    color: var(--text); font-size: 15px; font-weight: 600; text-decoration: none; box-shadow: var(--shadow);
+    transition: box-shadow 0.15s, transform 0.15s, border-color 0.15s;
+  }
+  .signin-btn:hover { border-color: var(--text2); box-shadow: var(--shadow-lg); transform: translateY(-1px); }
+  .fine { font-size: 12.5px; color: var(--muted); margin-top: 18px; line-height: 1.6; }
+  .fine a { color: var(--text2); }
+  .back { display: inline-flex; gap: 6px; align-items: center; margin-top: 32px; font-size: 13.5px; font-weight: 600;
+          color: var(--muted); text-decoration: none; }
+  .back:hover { color: var(--text); }
+  .not-configured { font-size: 13px; color: var(--muted); padding: 14px; border: 1px dashed var(--border2); border-radius: 12px; line-height: 1.6; }
+  .not-configured code { font-family: var(--mono); font-size: 12px; background: var(--surface2); padding: 1px 5px; border-radius: 5px; }
+
+  @media (max-width: 860px) {
+    body { grid-template-columns: 1fr; }
+    .showcase { padding: 28px 24px 36px; min-height: auto; }
+    .phones, .foot { display: none; }
+    .pitch { margin-top: 28px; }
+    .points { display: none; }
+  }
 </style>
 </head>
 <body>
-<div class="card">
-  <div class="logo">Reel<span>Forge</span></div>
-  <div class="tagline">AI clips → polished vertical reels</div>
-  {body}
-</div>
+<section class="showcase">
+  <a class="brand" href="/">{brand_mark}<span class="brand-name">Reel Editor</span></a>
+  <div class="pitch">
+    <h1>Your clips in. A finished reel out.</h1>
+    <p>Captions, cuts on the beat, the best shots of the trip, all done for you. You just press render.</p>
+    <ul class="points">
+      <li><span>✓</span>Word-by-word captions for talking-head clips</li>
+      <li><span>✓</span>Trip reels where Claude picks the best moments</li>
+      <li><span>✓</span>Publish to Instagram and YouTube in one click</li>
+    </ul>
+  </div>
+  <div class="phones" aria-hidden="true">
+    <div class="phone"><div class="screen s1"><div class="cap">Day one in <b>Goa</b></div><div class="bar"><i></i></div></div></div>
+    <div class="phone"><div class="screen s2"><div class="cap">Ship <b>every</b> day</div><div class="bar"><i style="animation-delay:-2s"></i></div></div></div>
+  </div>
+  <div class="foot">Free while in beta</div>
+</section>
+
+<main class="panel">
+  <div class="signin">
+    <h2>Welcome</h2>
+    <p>Sign in to make your next reel.</p>
+    {body}
+    <p class="fine">By continuing you agree to the <a href="/terms.html">Terms</a> and
+      <a href="/privacy.html">Privacy Policy</a>. We only use your Google name, email and photo.</p>
+    <a class="back" href="/">← Back to home</a>
+  </div>
+</main>
 </body>
 </html>"""
 
-_SIGNIN_BTN = """<a class="signin-btn" href="/auth/google">
-  <svg width="20" height="20" viewBox="0 0 48 48">
+_GOOGLE_G = """<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
     <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
     <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
     <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
     <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.18 1.48-4.97 2.31-8.16 2.31-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-  </svg>
-  Sign in with Google
-</a>"""
+  </svg>"""
 
 _NOT_CONFIGURED = """<div class="not-configured">
-  Google OAuth not configured.<br/>
-  Set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> env vars<br/>
-  then restart the server.
+  Google sign-in isn't set up yet. Set <code>GOOGLE_CLIENT_ID</code> and
+  <code>GOOGLE_CLIENT_SECRET</code>, then restart the server.
 </div>"""
+
+
+def _safe_next(url: str | None) -> str:
+    """A same-site path to return to after sign-in; anything else (//host, \\host, URLs) goes to the app."""
+    if not url or not url.startswith("/") or url.startswith(("//", "/\\")) or url == "/":
+        return "/render"
+    return url
 
 
 @app.get("/auth/login", response_class=HTMLResponse)
 async def login_page(request: Request) -> HTMLResponse:
+    next_url = _safe_next(request.query_params.get("next"))
     if _get_user(request):
-        return RedirectResponse("/")  # type: ignore[return-value]
-    body = _SIGNIN_BTN if _google_configured() else _NOT_CONFIGURED
-    return HTMLResponse(LOGIN_HTML.replace("{body}", body))
+        return RedirectResponse(next_url)  # type: ignore[return-value]
+    if _google_configured():
+        from html import escape
+        from urllib.parse import urlencode
+
+        href = escape("/auth/google?" + urlencode({"next": next_url}))
+        body = f'<a class="signin-btn" href="{href}">{_GOOGLE_G}Continue with Google</a>'
+    else:
+        body = _NOT_CONFIGURED
+    html = LOGIN_HTML.replace("<!--HEAD-->", _HEAD, 1).replace("{brand_mark}", BRAND_MARK, 1)
+    return HTMLResponse(html.replace("{body}", body, 1))
 
 
 @app.get("/auth/google")
 async def google_login(request: Request) -> RedirectResponse:
     if not _google_configured():
         raise HTTPException(status_code=503, detail="Google OAuth not configured")
-    next_url = request.query_params.get("next", "/render")
+    next_url = _safe_next(request.query_params.get("next"))
     state = secrets.token_urlsafe(16) + "|" + next_url
     request.session["oauth_state"] = state
     redirect_uri = _app_base(request) + "/auth/google/callback"
@@ -1326,11 +1247,10 @@ async def google_login(request: Request) -> RedirectResponse:
 async def google_callback(request: Request) -> RedirectResponse:
     state = request.query_params.get("state", "")
     saved_state = request.session.pop("oauth_state", "")
-    next_url = "/render"
-    if "|" in state:
-        _, next_url = state.split("|", 1)
-        if next_url in ("/", "/library"):
-            next_url = "/render"
+    # The state must be the one this browser was given, or a third party could sign it in.
+    if not state or not secrets.compare_digest(state.encode(), saved_state.encode()):
+        return RedirectResponse("/auth/login")
+    next_url = _safe_next(state.split("|", 1)[1] if "|" in state else None)
 
     code = request.query_params.get("code")
     if not code:
@@ -1364,7 +1284,7 @@ async def google_callback(request: Request) -> RedirectResponse:
         "picture": user_info.get("picture", ""),
     }
     _ensure_user_dirs(user_info["sub"])
-    return RedirectResponse(next_url if next_url.startswith("/") else "/")
+    return RedirectResponse(next_url)
 
 
 @app.get("/auth/logout")
@@ -2130,7 +2050,7 @@ async def publish_youtube(request: Request) -> dict[str, Any]:
 @app.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request) -> HTMLResponse:
     _require_user_page(request)
-    return HTMLResponse(SETTINGS_HTML)
+    return _app_page(SETTINGS_HTML, "settings")
 
 
 SETTINGS_HTML = r"""<!DOCTYPE html>
@@ -2138,82 +2058,61 @@ SETTINGS_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Reel Editor — Settings</title>
+<title>Settings · Reel Editor</title>
+<!--HEAD-->
 <style>
-  :root {
-    --bg:#0f0f13; --surface:#1a1a23; --surface2:#23232f;
-    --accent:#FFD400; --text:#f0f0f5; --muted:#7a7a90;
-    --border:#2e2e3e; --success:#4ade80; --error:#f87171; --radius:12px;
-  }
-  * { box-sizing:border-box; margin:0; padding:0; }
-  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-         background:var(--bg); color:var(--text); min-height:100vh; }
-  header { display:flex; align-items:center; gap:12px; padding:18px 32px;
-           border-bottom:1px solid var(--border); background:var(--surface); }
-  header .logo { font-size:22px; font-weight:800; }
-  header .logo span { color:var(--accent); }
-  header nav { margin-left:auto; display:flex; gap:8px; }
-  header nav a { font-size:13px; font-weight:600; color:var(--muted);
-    text-decoration:none; padding:6px 14px; border-radius:8px;
-    border:1px solid var(--border); transition:all 0.15s;
-    display:flex; align-items:center; gap:6px; }
-  header nav a:hover, header nav a.active { color:var(--accent); border-color:var(--accent); }
-  .page { max-width:680px; margin:0 auto; padding:40px 24px; }
-  h1 { font-size:22px; font-weight:800; margin-bottom:6px; }
-  .page-sub { font-size:14px; color:var(--muted); margin-bottom:36px; }
-  .section { background:var(--surface); border:1px solid var(--border);
-             border-radius:var(--radius); padding:24px; margin-bottom:20px; }
-  .section-title { font-size:16px; font-weight:700; margin-bottom:6px; display:flex; align-items:center; gap:8px; }
-  .section-sub { font-size:13px; color:var(--muted); margin-bottom:20px; line-height:1.5; }
-  .btn { display:inline-flex; align-items:center; gap:8px; padding:11px 20px;
-         border-radius:9px; border:1px solid var(--border); background:var(--surface2);
-         color:var(--text); font-size:14px; font-weight:600; cursor:pointer; transition:all 0.15s; }
-  .btn:hover { border-color:var(--accent); color:var(--accent); }
-  .btn-primary { background:var(--accent); color:#000; border-color:var(--accent); font-size:15px; padding:13px 24px; }
-  .btn-primary:hover { background:#ffe033; color:#000; }
-  .btn-danger { color:var(--error); border-color:var(--error); background:none; padding:8px 14px; font-size:13px; }
-  .connect-btn { width:100%; justify-content:center; }
-  .tag { display:inline-block; font-size:12px; font-weight:700; padding:4px 12px;
-         border-radius:999px; background:var(--success); color:#000; }
-  .connected-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
-  .unavail { font-size:13px; color:var(--muted); padding:14px;
-             border:1px dashed var(--border); border-radius:8px; line-height:1.6; }
-  .unavail code { color:var(--accent); }
+  .page { max-width: 720px; margin: 0 auto; padding: 32px 24px 64px; }
+  .section { margin-bottom: 16px; }
+  .section-head { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+  .plat-logo { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex-shrink: 0; color: #fff; }
+  .plat-logo svg { width: 22px; height: 22px; }
+  .plat-logo.ig { background: linear-gradient(135deg, #f58529, #dd2a7b 55%, #8134af); }
+  .plat-logo.yt { background: #ff0000; }
+  .section-title { font-size: 16px; font-weight: 700; }
+  .section-sub { font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+  .connect-btn { width: 100%; }
+  .tag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; padding: 6px 12px;
+         border-radius: 999px; background: var(--success-soft); color: var(--success); }
+  .connected-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+                   padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface2); }
+  .divider { text-align: center; color: var(--muted); font-size: 12.5px; margin: 14px 0 10px; }
+  .manual { display: flex; flex-direction: column; gap: 10px; }
+  .manual input { width: 100%; font-family: var(--mono); font-size: 12.5px; }
+  .unavail { font-size: 13px; color: var(--muted); padding: 14px; border: 1px dashed var(--border2); border-radius: 12px; line-height: 1.6; }
+  .unavail code { font-family: var(--mono); font-size: 12px; background: var(--surface2); padding: 1px 5px; border-radius: 5px; }
+  #ig-manual-status { font-size: 13px; min-height: 20px; }
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">Reel<span>Forge</span></div>
-  <nav>
-    <a href="/render">Render</a>
-    <a href="/trip">Trip</a>
-    <a href="/library">Library</a>
-    <a href="/settings" class="active">Settings</a>
-    <a href="/auth/logout" id="nav-user">
-      <img id="nav-avatar" src="" width="22" height="22" style="border-radius:50%;display:none"/>
-      <span id="nav-name"></span> &middot; Sign out
-    </a>
-  </nav>
-</header>
+<!--NAV-->
 
 <div class="page">
-  <h1>Settings</h1>
-  <div class="page-sub">Connect your social accounts — via OAuth or manual token.</div>
-
-  <div class="section">
-    <div class="section-title">📸 Instagram</div>
-    <div class="section-sub">Requires a Creator or Business account linked to a Facebook Page.</div>
-    <div id="ig-section">Loading…</div>
+  <div class="page-head">
+    <h1>Settings</h1>
+    <p>Connect your accounts once, then publish straight from your Library.</p>
   </div>
 
-  <div class="section">
-    <div class="section-title">▶ YouTube</div>
-    <div class="section-sub">Uses the same Google account as your Reel Editor login.</div>
-    <div id="yt-section">Loading…</div>
+  <div class="card section">
+    <div class="section-head">
+      <span class="plat-logo ig"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor"/></svg></span>
+      <div><div class="section-title">Instagram</div>
+        <div class="section-sub">Needs a Creator or Business account linked to a Facebook Page.</div></div>
+    </div>
+    <div id="ig-section" class="muted">Loading…</div>
+  </div>
+
+  <div class="card section">
+    <div class="section-head">
+      <span class="plat-logo yt"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 8.5v7l6-3.5z"/></svg></span>
+      <div><div class="section-title">YouTube</div>
+        <div class="section-sub">Uses the same Google account you signed in with.</div></div>
+    </div>
+    <div id="yt-section" class="muted">Loading…</div>
   </div>
 </div>
 
 <script>
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function connect(platform) {
   const w = window.open(`/api/auth/${platform}`, '_blank', 'width=600,height=700');
   const t = setInterval(() => { if (w.closed) { clearInterval(t); loadSettings(); } }, 500);
@@ -2231,24 +2130,22 @@ async function loadSettings() {
 function renderIG(s) {
   const el = document.getElementById('ig-section');
   if (s.ig_connected) {
-    el.innerHTML = `<div class="connected-row"><span class="tag">✓ @${s.ig_username}</span><button class="btn btn-danger" onclick="disconnect('instagram')">Disconnect</button></div>`;
+    el.innerHTML = `<div class="connected-row"><span class="tag">✓ @${esc(s.ig_username)}</span><button class="btn btn-danger" onclick="disconnect('instagram')">Disconnect</button></div>`;
     return;
   }
   let html = '';
   if (s.ig_available) {
     html += '<button class="btn btn-primary connect-btn" onclick="connect(\'instagram\')"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z"/></svg> Connect Instagram</button>';
-    html += '<div style="text-align:center;color:var(--muted);font-size:12px;margin:12px 0 8px">— or paste a token from developers.facebook.com —</div>';
+    html += '<div class="divider">or paste a token from developers.facebook.com</div>';
   }
-  html += `<div style="display:flex;flex-direction:column;gap:10px">
-    <input id="ig-token" type="text" placeholder="Access token from developers.facebook.com"
-      style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:13px;font-family:monospace;outline:none;" />
-    <input id="ig-userid" type="text" placeholder="Instagram User ID (optional — auto-detected from token)"
-      style="width:100%;padding:10px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:13px;font-family:monospace;outline:none;" />
-    <button class="btn btn-primary connect-btn" onclick="saveManualIG()" id="ig-save-btn">
+  html += `<div class="manual">
+    <input id="ig-token" type="text" placeholder="Access token from developers.facebook.com" autocomplete="off" spellcheck="false"/>
+    <input id="ig-userid" type="text" placeholder="Instagram user ID (optional, read from the token)" autocomplete="off" spellcheck="false"/>
+    <button class="btn connect-btn" onclick="saveManualIG()" id="ig-save-btn">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>
-      Save Token
+      Save token
     </button>
-    <div id="ig-manual-status" style="font-size:13px;min-height:20px;"></div>
+    <div id="ig-manual-status"></div>
   </div>`;
   el.innerHTML = html;
 }
@@ -2268,13 +2165,13 @@ async function saveManualIG() {
     });
     const d = await r.json();
     if (r.ok) {
-      status.innerHTML = `<span style="color:var(--success)">✓ Connected @${d.ig_username}</span>`;
+      status.innerHTML = `<span style="color:var(--success)">✓ Connected @${esc(d.ig_username)}</span>`;
       setTimeout(loadSettings, 1000);
     } else {
-      status.innerHTML = `<span style="color:var(--error)">${d.detail || 'Failed to connect'}</span>`;
+      status.innerHTML = `<span style="color:var(--error)">${esc(d.detail || 'Failed to connect')}</span>`;
     }
   } catch (e) {
-    status.innerHTML = `<span style="color:var(--error)">Error: ${e.message}</span>`;
+    status.innerHTML = `<span style="color:var(--error)">Error: ${esc(e.message)}</span>`;
   }
   btn.disabled = false; btn.style.opacity = '1';
 }
@@ -2285,14 +2182,9 @@ function renderYT(s) {
     return;
   }
   el.innerHTML = s.yt_connected
-    ? `<div class="connected-row"><span class="tag">✓ ${s.yt_channel || 'YouTube connected'}</span><button class="btn btn-danger" onclick="disconnect('youtube')">Disconnect</button></div>`
+    ? `<div class="connected-row"><span class="tag">✓ ${esc(s.yt_channel || 'YouTube connected')}</span><button class="btn btn-danger" onclick="disconnect('youtube')">Disconnect</button></div>`
     : '<button class="btn btn-primary connect-btn" onclick="connect(\'youtube\')"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M23.495 6.205a3.007 3.007 0 0 0-2.088-2.088c-1.87-.501-9.396-.501-9.396-.501s-7.507-.01-9.396.501A3.007 3.007 0 0 0 .527 6.205a31.247 31.247 0 0 0-.522 5.805 31.247 31.247 0 0 0 .522 5.783 3.007 3.007 0 0 0 2.088 2.088c1.868.502 9.396.502 9.396.502s7.506 0 9.396-.502a3.007 3.007 0 0 0 2.088-2.088 31.247 31.247 0 0 0 .5-5.783 31.247 31.247 0 0 0-.5-5.805zM9.609 15.601V8.408l6.264 3.602z"/></svg> Connect YouTube</button>';
 }
-fetch('/api/me').then(r=>r.json()).then(u=>{
-  document.getElementById('nav-name').textContent = u.name.split(' ')[0];
-  const img = document.getElementById('nav-avatar');
-  if(u.picture){img.src=u.picture;img.style.display='';}
-}).catch(()=>{});
 loadSettings();
 </script>
 </body>
@@ -2343,7 +2235,7 @@ async def editor_entry(request: Request) -> RedirectResponse:
 @app.get("/library", response_class=HTMLResponse)
 async def library_page(request: Request) -> HTMLResponse:
     _require_user_page(request)
-    return HTMLResponse(LIBRARY_HTML)
+    return _app_page(LIBRARY_HTML, "library")
 
 
 # ---------------------------------------------------------------------------
@@ -2406,7 +2298,15 @@ def _run_trip_thread(jid: str, dump: Path, output: Path, overrides: dict[str, An
 @app.get("/trip", response_class=HTMLResponse)
 async def trip_page(request: Request) -> HTMLResponse:
     _require_user_page(request)
-    return HTMLResponse((Path(__file__).parent / "ui" / "trip.html").read_text())
+    from .music_gen import available_engines
+
+    labels = {"acestep": "Generate a track for the trip (ACE-Step, free)",
+              "lyria": "Generate a track for the trip (Google Lyria)"}
+    options = [(e, labels[e]) for e in available_engines()]
+    options += [("none", "No music: add a song in Instagram"), ("song", "Use my own song")]
+    html = (UI_DIR / "trip.html").read_text().replace(
+        "<!--MUSIC_OPTIONS-->", "".join(f'<option value="{v}">{t}</option>' for v, t in options), 1)
+    return _app_page(html, "trip")
 
 
 @app.post("/api/trip/upload")
@@ -2502,227 +2402,144 @@ LIBRARY_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Reel Editor — Library</title>
+<title>Library · Reel Editor</title>
+<!--HEAD-->
 <style>
-  :root {
-    --bg: #0f0f13; --surface: #1a1a23; --surface2: #23232f;
-    --accent: #FFD400; --text: #f0f0f5; --muted: #7a7a90;
-    --border: #2e2e3e; --success: #4ade80; --error: #f87171;
-    --radius: 12px;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         background: var(--bg); color: var(--text); min-height: 100vh; }
+  .page { max-width: 1240px; margin: 0 auto; padding: 32px 28px 64px; }
+  @media (max-width: 700px) { .page { padding: 20px 16px 48px; } }
+  .head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+  .count { display: inline-grid; place-items: center; min-width: 28px; height: 24px; padding: 0 8px; margin-left: 8px;
+           border-radius: 999px; background: var(--surface3); color: var(--text2); font-family: var(--font);
+           font-size: 13px; font-weight: 700; vertical-align: middle; }
+  .new-actions { display: flex; gap: 8px; }
 
-  header {
-    display: flex; align-items: center; gap: 12px;
-    padding: 18px 32px; border-bottom: 1px solid var(--border);
-    background: var(--surface);
-  }
-  header .logo { font-size: 22px; font-weight: 800; }
-  header .logo span { color: var(--accent); }
-  header nav { margin-left: auto; display: flex; gap: 8px; }
-  header nav a {
-    font-size: 13px; font-weight: 600; color: var(--muted);
-    text-decoration: none; padding: 6px 14px; border-radius: 8px;
-    border: 1px solid var(--border); transition: all 0.15s;
-  }
-  header nav a:hover, header nav a.active { color: var(--accent); border-color: var(--accent); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 20px; }
+  .reel-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+               overflow: hidden; box-shadow: var(--shadow-sm); transition: box-shadow 0.2s, transform 0.2s; }
+  .reel-card:hover { box-shadow: var(--shadow-lg); transform: translateY(-3px); }
+  .reel-thumb { position: relative; aspect-ratio: 9/16; background: #111; cursor: pointer; overflow: hidden; }
+  .reel-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .play-btn { position: absolute; inset: 0; display: grid; place-items: center;
+              background: linear-gradient(180deg, transparent 55%, rgba(0, 0, 0, 0.35)); transition: opacity 0.2s; }
+  .reel-thumb:hover .play-btn { opacity: 0; }
+  .play-icon { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center;
+               background: rgba(255, 255, 255, 0.92); color: var(--text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
+  .play-icon svg { width: 20px; height: 20px; margin-left: 3px; }
+  .reel-info { padding: 14px; }
+  .reel-label { font-size: 14px; font-weight: 700; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .reel-meta { font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+  .reel-clips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
+  .clip-pill { font-size: 11px; background: var(--surface2); border-radius: 6px; padding: 2px 7px; color: var(--muted);
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+  .reel-actions { display: flex; gap: 6px; }
+  .reel-actions .btn { padding: 8px 10px; font-size: 12.5px; }
+  .reel-actions .btn-primary { flex: 1; }
+  .reel-actions .icon-btn { width: 36px; padding: 8px 0; }
+  .reel-actions svg { width: 16px; height: 16px; }
 
-  /* Publish modal */
-  .pub-modal-bg {
-    display: none; position: fixed; inset: 0;
-    background: rgba(0,0,0,0.85); z-index: 200;
-    align-items: center; justify-content: center;
-  }
-  .pub-modal-bg.open { display: flex; }
-  .pub-modal {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 24px; max-width: 460px; width: 90%;
-  }
-  .pub-title { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
-  .pub-sub { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
-  .platform-toggle { display: flex; gap: 10px; margin-bottom: 18px; }
-  .plat-btn {
-    flex: 1; padding: 12px; border-radius: 10px;
-    border: 2px solid var(--border); background: var(--surface2);
-    color: var(--muted); font-size: 13px; font-weight: 700;
-    cursor: pointer; text-align: center; transition: all 0.15s;
-  }
-  .plat-btn.on { border-color: var(--accent); color: var(--accent); background: rgba(255,212,0,0.08); }
+  .empty { grid-column: 1 / -1; text-align: center; padding: 72px 16px; background: var(--surface);
+           border: 1px dashed var(--border2); border-radius: var(--radius); }
+  .empty h3 { font-family: var(--font-display); font-size: 20px; margin-bottom: 6px; }
+  .empty p { color: var(--muted); margin-bottom: 18px; }
+  .skeleton { aspect-ratio: 9/16; border-radius: var(--radius); background: linear-gradient(90deg, var(--surface2), var(--surface3), var(--surface2));
+              background-size: 200% 100%; animation: shimmer 1.2s infinite; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+
+  .modal-bg, .pub-modal-bg { display: none; position: fixed; inset: 0; z-index: 100; align-items: center; justify-content: center; padding: 16px; }
+  .modal-bg.open, .pub-modal-bg.open { display: flex; }
+  .modal, .pub-modal { background: var(--surface); border: 1px solid var(--border); padding: 20px; width: 100%; }
+  .modal { max-width: 420px; }
+  .pub-modal { max-width: 460px; padding: 24px; }
+  .modal video { width: 100%; border-radius: 12px; max-height: 70vh; background: #000; display: block; }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .modal-title, .pub-title { font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .modal-close { background: var(--surface2); border: none; color: var(--text2); width: 32px; height: 32px; border-radius: 50%;
+                 cursor: pointer; display: grid; place-items: center; flex-shrink: 0; }
+  .modal-close:hover { background: var(--surface3); }
+  .modal-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .modal-actions .btn { flex: 1; }
+  .pub-sub { font-size: 13px; color: var(--muted); margin-bottom: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .platform-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px; }
+  .plat-btn { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; border-radius: 12px;
+              border: 1.5px solid var(--border2); background: var(--surface); color: var(--text2);
+              font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; transition: all 0.15s; }
+  .plat-btn svg { width: 18px; height: 18px; }
+  .plat-btn.on { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
   .pub-field { margin-bottom: 14px; }
-  .pub-field label { display: block; font-size: 11px; font-weight: 700; color: var(--muted);
-                     text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 5px; }
-  .pub-field input, .pub-field textarea, .pub-field select {
-    width: 100%; padding: 9px 12px; background: var(--surface2);
-    border: 1px solid var(--border); border-radius: 8px; color: var(--text);
-    font-size: 13px; outline: none; transition: border-color 0.15s;
-    font-family: inherit; resize: vertical;
-  }
-  .pub-field input:focus, .pub-field textarea:focus, .pub-field select:focus { border-color: var(--accent); }
+  .pub-field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--text2); margin-bottom: 6px; }
+  .pub-field input, .pub-field textarea, .pub-field select { width: 100%; resize: vertical; }
   .pub-actions { display: flex; gap: 10px; margin-top: 20px; }
+  .pub-actions .btn { flex: 1; }
   .pub-status { font-size: 13px; color: var(--muted); margin-top: 10px; min-height: 20px; }
   .pub-status.ok { color: var(--success); }
   .pub-status.err { color: var(--error); }
-
-  .page { max-width: 1100px; margin: 0 auto; padding: 32px 24px; }
-  .page-title { font-size: 24px; font-weight: 800; margin-bottom: 6px; }
-  .page-sub { font-size: 14px; color: var(--muted); margin-bottom: 28px; }
-
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 20px;
-  }
-
-  .reel-card {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); overflow: hidden;
-    transition: border-color 0.15s, transform 0.15s;
-  }
-  .reel-card:hover { border-color: var(--accent); transform: translateY(-2px); }
-
-  .reel-thumb {
-    width: 100%; aspect-ratio: 9/16; background: #000;
-    display: flex; align-items: center; justify-content: center;
-    position: relative; overflow: hidden; cursor: pointer;
-  }
-  .reel-thumb video { width: 100%; height: 100%; object-fit: cover; }
-  .reel-thumb .play-btn {
-    position: absolute; inset: 0; display: flex;
-    align-items: center; justify-content: center;
-    background: rgba(0,0,0,0.35); transition: opacity 0.15s;
-  }
-  .reel-thumb:hover .play-btn { opacity: 0; }
-  .play-icon {
-    width: 48px; height: 48px; border-radius: 50%;
-    background: rgba(255,212,0,0.9);
-    display: flex; align-items: center; justify-content: center;
-    font-size: 20px; color: #000;
-  }
-
-  .reel-info { padding: 14px; }
-  .reel-label { font-size: 14px; font-weight: 700; margin-bottom: 4px;
-                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .reel-meta { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
-  .reel-clips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
-  .clip-pill {
-    font-size: 10px; background: var(--surface2); border: 1px solid var(--border);
-    border-radius: 4px; padding: 2px 6px; color: var(--muted);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 120px;
-  }
-
-  .reel-actions { display: flex; gap: 8px; }
-  .btn { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border);
-         background: var(--surface2); color: var(--text); font-size: 12px;
-         font-weight: 600; cursor: pointer; text-align: center; text-decoration: none;
-         transition: all 0.15s; }
-  .btn:hover { border-color: var(--accent); color: var(--accent); }
-  .btn-primary { background: var(--accent); color: #000; border-color: var(--accent); }
-  .btn-primary:hover { background: #ffe033; color: #000; }
-  .btn-danger { color: var(--error); border-color: transparent; background: none; flex: 0; padding: 8px 10px; }
-  .btn-danger:hover { background: rgba(248,113,113,0.1); border-color: var(--error); color: var(--error); }
-
-  .empty {
-    grid-column: 1/-1; text-align: center; padding: 80px 0;
-    color: var(--muted); font-size: 15px;
-  }
-  .empty a { color: var(--accent); text-decoration: none; font-weight: 600; }
-
-  .badge {
-    display: inline-block; font-size: 10px; font-weight: 700;
-    padding: 2px 7px; border-radius: 999px; margin-left: 6px;
-    background: var(--accent); color: #000; vertical-align: middle;
-  }
-
-  /* Modal */
-  .modal-bg {
-    display: none; position: fixed; inset: 0;
-    background: rgba(0,0,0,0.85); z-index: 100;
-    align-items: center; justify-content: center;
-  }
-  .modal-bg.open { display: flex; }
-  .modal {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 20px;
-    max-width: 420px; width: 90%;
-  }
-  .modal video { width: 100%; border-radius: 8px; max-height: 70vh; }
-  .modal-title { font-size: 15px; font-weight: 700; margin-bottom: 10px; }
-  .modal-close {
-    float: right; background: none; border: none; color: var(--muted);
-    font-size: 20px; cursor: pointer; line-height: 1;
-  }
+  .pub-status a { color: inherit; font-weight: 700; }
 </style>
 </head>
 <body>
-
-<header>
-  <div class="logo">Reel<span>Forge</span></div>
-  <nav>
-    <a href="/render">Render</a>
-    <a href="/trip">Trip</a>
-    <a href="/library" class="active">Library</a>
-    <a href="/settings">Settings</a>
-    <a href="/auth/logout" id="nav-user" style="display:flex;align-items:center;gap:6px;">
-      <img id="nav-avatar" src="" width="22" height="22" style="border-radius:50%;display:none"/>
-      <span id="nav-name"></span> · Sign out
-    </a>
-  </nav>
-</header>
-<script>
-fetch('/api/me').then(r=>r.json()).then(u=>{
-  document.getElementById('nav-name').textContent = u.name.split(' ')[0];
-  const img = document.getElementById('nav-avatar');
-  if(u.picture){img.src=u.picture;img.style.display='';}
-}).catch(()=>{});
-</script>
+<!--NAV-->
 
 <div class="page">
-  <div class="page-title">Library <span class="badge" id="count">0</span></div>
-  <div class="page-sub">All your rendered reels — click to preview, download, or share.</div>
+  <div class="head-row">
+    <div class="page-head" style="margin:0">
+      <h1>Library <span class="count" id="count">0</span></h1>
+      <p>Every reel you've made. Hover to preview, then download or publish.</p>
+    </div>
+    <div class="new-actions">
+      <a class="btn" href="/render">New talking-head reel</a>
+      <a class="btn btn-primary" href="/trip">New trip reel</a>
+    </div>
+  </div>
 
   <div class="grid" id="grid">
-    <div class="empty">Loading…</div>
+    <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
   </div>
 </div>
 
-<!-- Modal player -->
-<div class="modal-bg" id="modal" onclick="closeModal(event)">
-  <div class="modal">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+<!-- Player -->
+<div class="modal-bg" id="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-head">
       <div class="modal-title" id="modal-title">Preview</div>
-      <button class="modal-close" onclick="closeModal()">✕</button>
+      <button class="modal-close" onclick="closeModal()" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
     </div>
     <video id="modal-video" controls playsinline></video>
-    <div style="display:flex;gap:8px;margin-top:12px;">
-      <a id="modal-dl" class="btn btn-primary" download>⬇ Download</a>
+    <div class="modal-actions">
+      <a id="modal-dl" class="btn btn-primary" download>Download</a>
       <button class="btn" onclick="closeModal()">Close</button>
     </div>
   </div>
 </div>
 
-<!-- Publish modal -->
+<!-- Publish -->
 <div class="pub-modal-bg" id="pub-modal">
-  <div class="pub-modal">
-    <div class="pub-title">📤 Publish Reel</div>
+  <div class="pub-modal" role="dialog" aria-modal="true" aria-labelledby="pub-title">
+    <div class="pub-title" id="pub-title">Publish reel</div>
     <div class="pub-sub" id="pub-filename"></div>
 
     <div class="platform-toggle">
-      <button class="plat-btn" id="plat-ig" onclick="togglePlat('ig')">📸 Instagram</button>
-      <button class="plat-btn" id="plat-yt" onclick="togglePlat('yt')">▶ YouTube</button>
+      <button class="plat-btn" id="plat-ig" onclick="togglePlat('ig')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor"/></svg>
+        Instagram
+      </button>
+      <button class="plat-btn" id="plat-yt" onclick="togglePlat('yt')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="4"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/></svg>
+        YouTube
+      </button>
     </div>
 
     <div class="pub-field">
-      <label>Caption / Description</label>
+      <label for="pub-caption">Caption / description</label>
       <textarea id="pub-caption" rows="3" placeholder="Write your caption…"></textarea>
     </div>
     <div class="pub-field" id="pub-title-field">
-      <label>YouTube Title</label>
-      <input type="text" id="pub-yt-title" placeholder="My Reel"/>
+      <label for="pub-yt-title">YouTube title</label>
+      <input type="text" id="pub-yt-title" placeholder="My reel"/>
     </div>
     <div class="pub-field" id="pub-privacy-field">
-      <label>YouTube Privacy</label>
+      <label for="pub-privacy">YouTube privacy</label>
       <select id="pub-privacy">
         <option value="public">Public</option>
         <option value="unlisted">Unlisted</option>
@@ -2733,94 +2550,110 @@ fetch('/api/me').then(r=>r.json()).then(u=>{
     <div class="pub-status" id="pub-status"></div>
 
     <div class="pub-actions">
-      <button class="btn btn-primary" id="pub-go-btn" onclick="doPublish()">Publish</button>
       <button class="btn" onclick="closePubModal()">Cancel</button>
+      <button class="btn btn-primary" id="pub-go-btn" onclick="doPublish()">Publish</button>
     </div>
   </div>
 </div>
 
 <script>
-async function loadLibrary() {
-  const r = await fetch('/api/library');
-  const reels = await r.json();
-  const grid = document.getElementById('grid');
-  document.getElementById('count').textContent = reels.length;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const outUrl = f => `/api/output/${encodeURIComponent(f)}`;
+const EMPTY = `<div class="empty"><div class="empty-art"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 9.5v5l4-2.5z" fill="currentColor"/></svg></div>
+  <h3>No reels yet</h3><p>Make your first one and it will show up here.</p>
+  <a class="btn btn-primary" href="/trip">Make a trip reel</a></div>`;
+let reels = [];
 
-  if (reels.length === 0) {
-    grid.innerHTML = '<div class="empty">No reels yet. <a href="/render">Render your first one →</a></div>';
+async function loadLibrary() {
+  const grid = document.getElementById('grid');
+  try {
+    reels = await (await fetch('/api/library')).json();
+  } catch (e) {
+    grid.innerHTML = '<div class="empty"><h3>Could not load your library</h3><p>Refresh to try again.</p></div>';
     return;
   }
+  document.getElementById('count').textContent = reels.length;
+  if (reels.length === 0) { grid.innerHTML = EMPTY; return; }
 
-  grid.innerHTML = reels.map(reel => {
-    const date = new Date(reel.created_at * 1000).toLocaleDateString(undefined, {
-      month: 'short', day: 'numeric', year: 'numeric'
-    });
-    const clipPills = (reel.clip_names || []).map(n =>
-      `<span class="clip-pill" title="${n}">${n.replace(/^\d+_/,'').replace(/\.mp4$/i,'')}</span>`
-    ).join('');
-
-    return `
-    <div class="reel-card">
-      <div class="reel-thumb" onclick="openModal('${reel.filename}','${reel.label}')">
-        <video src="/api/output/${reel.filename}" muted preload="metadata"
-               onmouseenter="this.play()" onmouseleave="this.pause();this.currentTime=0"></video>
-        <div class="play-btn"><div class="play-icon">▶</div></div>
+  grid.innerHTML = reels.map((reel, i) => {
+    const date = new Date(reel.created_at * 1000).toLocaleDateString(undefined,
+      { month: 'short', day: 'numeric', year: 'numeric' });
+    const pills = (reel.clip_names || []).map(n =>
+      `<span class="clip-pill" title="${esc(n)}">${esc(n.replace(/^\d+_/, '').replace(/\.\w+$/, ''))}</span>`).join('');
+    return `<div class="reel-card" data-i="${i}">
+      <div class="reel-thumb" data-act="play">
+        <video src="${outUrl(reel.filename)}#t=0.5" muted playsinline preload="metadata"></video>
+        <div class="play-btn"><div class="play-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg></div></div>
       </div>
       <div class="reel-info">
-        <div class="reel-label">${reel.label}</div>
-        <div class="reel-meta">${reel.size_mb} MB · ${date}</div>
-        ${clipPills ? `<div class="reel-clips">${clipPills}</div>` : ''}
+        <div class="reel-label" title="${esc(reel.label)}">${esc(reel.label || reel.filename)}</div>
+        <div class="reel-meta">${esc(reel.size_mb)} MB · ${esc(date)}</div>
+        ${pills ? `<div class="reel-clips">${pills}</div>` : ''}
         <div class="reel-actions">
-          <a class="btn btn-primary" href="/api/output/${reel.filename}" download="${reel.filename}">⬇ Download</a>
-          <button class="btn" onclick="openModal('${reel.filename}','${reel.label}')">▶</button>
-          <button class="btn" onclick="openPubModal('${reel.filename}','${reel.label}')" title="Publish">📤</button>
-          <button class="btn btn-danger" onclick="deleteReel('${reel.filename}', this)" title="Delete">🗑</button>
+          <a class="btn btn-primary" href="${outUrl(reel.filename)}" download="${esc(reel.filename)}">Download</a>
+          <button class="btn icon-btn" data-act="publish" title="Publish" aria-label="Publish"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4"/></svg></button>
+          <button class="btn btn-danger icon-btn" data-act="delete" title="Delete" aria-label="Delete"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
         </div>
       </div>
     </div>`;
   }).join('');
 }
 
+// One delegated listener instead of inline handlers with labels baked into JS strings.
+const grid = document.getElementById('grid');
+grid.addEventListener('click', e => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const reel = reels[+btn.closest('.reel-card').dataset.i];
+  if (btn.dataset.act === 'play') openModal(reel.filename, reel.label);
+  if (btn.dataset.act === 'publish') openPubModal(reel.filename, reel.label);
+  if (btn.dataset.act === 'delete') deleteReel(reel.filename, btn);
+});
+grid.addEventListener('mouseover', e => {
+  const v = e.target.closest('.reel-thumb')?.querySelector('video');
+  if (v && v.paused) v.play().catch(() => {});
+});
+grid.addEventListener('mouseout', e => {
+  const thumb = e.target.closest('.reel-thumb');
+  if (thumb && !thumb.contains(e.relatedTarget)) { const v = thumb.querySelector('video'); v.pause(); v.currentTime = 0.5; }
+});
+
 function openModal(filename, label) {
   const v = document.getElementById('modal-video');
   const dl = document.getElementById('modal-dl');
-  document.getElementById('modal-title').textContent = label;
-  v.src = `/api/output/${filename}`;
-  dl.href = `/api/output/${filename}`;
+  document.getElementById('modal-title').textContent = label || filename;
+  v.src = outUrl(filename);
+  dl.href = outUrl(filename);
   dl.download = filename;
   document.getElementById('modal').classList.add('open');
-  v.play();
+  v.play().catch(() => {});
 }
 
-function closeModal(e) {
-  if (e && e.target !== document.getElementById('modal')) return;
+function closeModal() {
   const v = document.getElementById('modal-video');
   v.pause();
-  v.src = '';
+  v.removeAttribute('src');
+  v.load();
   document.getElementById('modal').classList.remove('open');
 }
+document.getElementById('modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closePubModal(); } });
 
 async function deleteReel(filename, btn) {
   if (!confirm(`Delete ${filename}?\nThis cannot be undone.`)) return;
   btn.disabled = true;
-  btn.textContent = '…';
-  const r = await fetch(`/api/output/${filename}`, { method: 'DELETE' });
-  if (r.ok) {
-    btn.closest('.reel-card').style.transition = 'opacity 0.3s';
-    btn.closest('.reel-card').style.opacity = '0';
-    setTimeout(() => { btn.closest('.reel-card').remove(); updateCount(); }, 300);
-  } else {
-    btn.textContent = '🗑';
-    btn.disabled = false;
-    alert('Delete failed');
-  }
+  const r = await fetch(outUrl(filename), { method: 'DELETE' });
+  if (!r.ok) { btn.disabled = false; alert('Delete failed'); return; }
+  const card = btn.closest('.reel-card');
+  card.style.transition = 'opacity 0.3s';
+  card.style.opacity = '0';
+  setTimeout(() => { card.remove(); updateCount(); }, 300);
 }
 
 function updateCount() {
   const n = document.querySelectorAll('.reel-card').length;
   document.getElementById('count').textContent = n;
-  if (n === 0) document.getElementById('grid').innerHTML =
-    '<div class="empty">No reels yet. <a href="/render">Render your first one →</a></div>';
+  if (n === 0) grid.innerHTML = EMPTY;
 }
 
 // ---- Publish modal ----
@@ -2885,10 +2718,10 @@ async function doPublish() {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || 'Unknown error');
-      if (plat === 'yt' && data.url) results.push(`YouTube: ✓ <a href="${data.url}" target="_blank">View Reel</a>`);
+      if (plat === 'yt' && data.url) results.push(`YouTube: ✓ <a href="${esc(data.url)}" target="_blank" rel="noopener">View on YouTube</a>`);
       else results.push(`${plat === 'ig' ? 'Instagram' : 'YouTube'}: ✓ Published`);
     } catch(e) {
-      results.push(`${plat === 'ig' ? 'Instagram' : 'YouTube'}: ✗ ${e.message}`);
+      results.push(`${plat === 'ig' ? 'Instagram' : 'YouTube'}: ✗ ${esc(e.message)}`);
     }
   }
 
