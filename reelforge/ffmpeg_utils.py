@@ -239,9 +239,10 @@ HDR_TO_SDR = (
 )
 
 # Intermediate files between stages: near-lossless video and PCM audio in Matroska, so the
-# only lossy encode that matters is the final export.
+# only lossy encode that matters is the final export. ultrafast keeps the server's 2 vCPUs
+# free for the export; at CRF 14 the files are big but visually lossless.
 INTERMEDIATE_ARGS = [
-    "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+    "-c:v", "libx264", "-crf", "14", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
     "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
 ]
 
