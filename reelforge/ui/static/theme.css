@@ -88,6 +88,11 @@ a { color: inherit; }
 }
 .user-chip a { color: var(--muted); text-decoration: none; font-weight: 600; padding: 0 6px; }
 .user-chip a:hover { color: var(--accent-ink); }
+.user-chip .credits-pill {
+  padding: 3px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink);
+  font-size: 12px; font-weight: 700; white-space: nowrap;
+}
+.user-chip .credits-pill.empty { background: var(--error-soft); color: var(--error); }
 
 @media (max-width: 820px) {
   .topbar { flex-wrap: wrap; gap: 10px; padding: 10px 16px; }

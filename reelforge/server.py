@@ -18,6 +18,7 @@ import aiofiles
 import hashlib
 import hmac
 import os
+import re
 import secrets
 
 import httpx
@@ -27,6 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from . import credits as _credits
 from .config import TripConfig, load_config
 from .exceptions import ReelForgeError
 from .ffmpeg_utils import probe, require_ffmpeg
@@ -288,7 +290,8 @@ def _allowed(user: dict[str, Any]) -> bool:
     """ALLOWED_EMAILS (comma-separated) limits who can use the app; unset means anyone."""
     allowed = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",")
                if e.strip()}
-    return not allowed or str(user.get("email", "")).lower() in allowed
+    email = str(user.get("email", "")).lower()
+    return not allowed or email in allowed or _credits.is_admin(email)
 
 
 def _require_user(request: Request) -> dict[str, Any]:
@@ -327,6 +330,59 @@ def _rate_limited(uid: str) -> bool:
     return limited
 
 
+# Reel credits: FREE_REELS each (default 2), topped up by an admin (ADMIN_EMAILS) on /admin.
+def _ledger() -> Path:
+    return USERS_DIR / "_credits.json"
+
+
+def _credit_key(user: dict[str, Any]) -> str:
+    return str(user.get("email") or user["sub"]).lower()
+
+
+def _credits_left(user: dict[str, Any]) -> int | None:
+    """Reels this person can still make; None means unlimited (an admin)."""
+    if _credits.is_admin(str(user.get("email", ""))):
+        return None
+    return _credits.left(_ledger(), _credit_key(user))
+
+
+_NO_CREDITS = "You've used all your reels. Ask the admin to add more credits."
+
+
+def _need_credit(user: dict[str, Any]) -> None:
+    """Refuse (402) when there's nothing left, without taking anything."""
+    if _credits_left(user) == 0:
+        raise HTTPException(status_code=402, detail=_NO_CREDITS)
+
+
+def _start_charged(user: dict[str, Any], jid: str, target: Any, args: tuple[Any, ...]) -> None:
+    """Take a credit and run *target* in the background; a render that fails gives it back."""
+    key = None if _credits_left(user) is None else _credit_key(user)
+    if key and not _credits.charge(_ledger(), key):
+        _update_job(jid, status="error", error=_NO_CREDITS, finished_at=time.time())
+        raise HTTPException(status_code=402, detail=_NO_CREDITS)
+
+    def run() -> None:
+        try:
+            target(*args)
+        finally:
+            if key and _jobs.get(jid, {}).get("status") != "done":
+                _credits.refund(_ledger(), key)
+
+    _spawn(run)
+
+
+def _spawn(fn: Any) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def _require_admin(request: Request) -> dict[str, Any]:
+    user = _require_user(request)
+    if not _credits.is_admin(str(user.get("email", ""))):
+        raise HTTPException(status_code=403, detail="Admins only")
+    return user
+
+
 class _LoginRedirect(Exception):
     def __init__(self, next_url: str = "/") -> None:
         self.next_url = next_url
@@ -355,7 +411,7 @@ _HEAD = """<link rel="icon" href="/static/favicon.svg" type="image/svg+xml"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&display=swap"/>
-<link rel="stylesheet" href="/static/theme.css?v=3"/>"""
+<link rel="stylesheet" href="/static/theme.css?v=4"/>"""
 
 _NAV_ITEMS = [
     ("render", "/render", "Talking head",
@@ -393,7 +449,8 @@ def _nav(active: str) -> str:
   <nav class="tabs">{tabs}</nav>
   <div class="user-chip">
     <img id="nav-avatar" alt="" hidden referrerpolicy="no-referrer"/><span class="avatar-fallback" id="nav-initial"></span>
-    <span id="nav-name"></span><a href="/auth/logout">Sign out</a>
+    <span id="nav-name"></span><a id="nav-credits" class="credits-pill" href="/admin" hidden></a>
+    <a href="/auth/logout">Sign out</a>
   </div>
 </header>
 <script>
@@ -401,6 +458,14 @@ fetch('/api/me').then(r => r.json()).then(u => {{
   const name = (u.name || '').trim();
   document.getElementById('nav-name').textContent = name.split(' ')[0];
   document.getElementById('nav-initial').textContent = (name[0] || '?').toUpperCase();
+  const credits = document.getElementById('nav-credits');
+  if (u.is_admin) {{ credits.textContent = 'Admin'; credits.hidden = false; }}
+  else if (u.credits_left != null) {{
+    credits.textContent = u.credits_left === 1 ? '1 reel left' : `${{u.credits_left}} reels left`;
+    credits.classList.toggle('empty', u.credits_left === 0);
+    credits.removeAttribute('href');
+    credits.hidden = false;
+  }}
   if (u.picture) {{
     const img = document.getElementById('nav-avatar');
     img.onload = () => {{ img.hidden = false; document.getElementById('nav-initial').remove(); }};
@@ -1445,6 +1510,7 @@ async def google_callback(request: Request) -> RedirectResponse:
         "picture": user_info.get("picture", ""),
     }
     _ensure_user_dirs(user_info["sub"])
+    _credits.touch(_ledger(), _credit_key(request.session["user"]), user_info.get("name", ""))
     return RedirectResponse(next_url)
 
 
@@ -1457,7 +1523,11 @@ async def logout(request: Request) -> RedirectResponse:
 @app.get("/api/me")
 async def me(request: Request) -> dict[str, Any]:
     user = _require_user(request)
-    return {"email": user["email"], "name": user["name"], "picture": user["picture"]}
+    if not _credits.is_admin(str(user.get("email", ""))):
+        _credits.touch(_ledger(), _credit_key(user), str(user.get("name", "")))
+    return {"email": user.get("email", ""), "name": user.get("name", ""),
+            "picture": user.get("picture", ""), "credits_left": _credits_left(user),
+            "is_admin": _credits.is_admin(str(user.get("email", "")))}
 
 
 # ---------------------------------------------------------------------------
@@ -1575,6 +1645,7 @@ async def start_render(request: Request, payload: RenderPayload) -> dict[str, st
 
     if not ordered_clips:
         raise HTTPException(status_code=400, detail="None of the specified clips were found")
+    _need_credit(user)
 
     jid = _new_job()
     _update_job(
@@ -1598,12 +1669,8 @@ async def start_render(request: Request, payload: RenderPayload) -> dict[str, st
             import shutil as _sh
             _sh.copy2(src, dst)
 
-    thread = threading.Thread(
-        target=_run_pipeline_thread,
-        args=(jid, staging_dir, output_path, payload.overrides(), music_path, BASE_DIR),
-        daemon=True,
-    )
-    thread.start()
+    _start_charged(user, jid, _run_pipeline_thread,
+                   (jid, staging_dir, output_path, payload.overrides(), music_path, BASE_DIR))
 
     return {"job_id": jid}
 
@@ -2573,6 +2640,7 @@ async def start_trip(request: Request, payload: TripPayload) -> dict[str, str]:
                    and j["status"] in ("pending", "running") for j in _jobs.values())
     if busy:
         raise HTTPException(status_code=409, detail="A trip reel is already being made")
+    _need_credit(user)
 
     jid = _new_job()
     _update_job(jid, label=payload.label or "Trip reel", user_id=uid, kind="trip")
@@ -2582,11 +2650,8 @@ async def start_trip(request: Request, payload: TripPayload) -> dict[str, str]:
         "output": {"fit": payload.fit},
         "trip": trip_cfg,
     }
-    threading.Thread(
-        target=_run_trip_thread,
-        args=(jid, dump, user_outputs(uid) / f"reel_trip-{jid[:8]}.mp4", overrides, music),
-        daemon=True,
-    ).start()
+    _start_charged(user, jid, _run_trip_thread,
+                   (jid, dump, user_outputs(uid) / f"reel_trip-{jid[:8]}.mp4", overrides, music))
     return {"job_id": jid}
 
 
@@ -2676,6 +2741,7 @@ async def script_plan(request: Request, payload: ScriptPlanRequest) -> dict[str,
         raise HTTPException(status_code=400, detail="Pick a length of 10-90 seconds")
     if len(payload.topic) > 2000 or len(payload.url) > 2000:
         raise HTTPException(status_code=400, detail="That's too long")
+    _need_credit(user)
     if _rate_limited(user["sub"]):
         raise HTTPException(status_code=429, detail="That's a lot of scripts this hour; try later")
     from .script_mode import write_plan
@@ -2725,6 +2791,7 @@ async def start_script(request: Request, payload: ScriptRenderPayload) -> dict[s
                    and j["status"] in ("pending", "running") for j in _jobs.values())
     if busy:
         raise HTTPException(status_code=409, detail="A script reel is already being made")
+    _need_credit(user)
     sid = Path(payload.session_id or "default").name
     music = user_uploads(uid) / sid / "music" / Path(payload.music).name if payload.music else None
     overrides: dict[str, Any] = {
@@ -2744,13 +2811,155 @@ async def start_script(request: Request, payload: ScriptRenderPayload) -> dict[s
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     jid = _new_job()
     _update_job(jid, label=payload.label or plan.title or "Script reel", user_id=uid, kind="script")
-    threading.Thread(
-        target=_run_script_thread,
-        args=(jid, plan.model_dump(), user_outputs(uid) / f"reel_script-{jid[:8]}.mp4", overrides,
-              engine, voice, music),
-        daemon=True,
-    ).start()
+    _start_charged(user, jid, _run_script_thread,
+                   (jid, plan.model_dump(), user_outputs(uid) / f"reel_script-{jid[:8]}.mp4",
+                    overrides, engine, voice, music))
     return {"job_id": jid}
+
+
+# ---------------------------------------------------------------------------
+# Admin: who has how many reel credits, and topping them up
+# ---------------------------------------------------------------------------
+
+ADMIN_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Credits · Reel Editor</title>
+<!--HEAD-->
+<style>
+  .page { max-width: 920px; margin: 0 auto; padding: 32px 28px 64px; }
+  @media (max-width: 700px) { .page { padding: 20px 16px 48px; } }
+  .give { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .give input[type=email] { flex: 1 1 240px; min-width: 0; }
+  .give input[type=number], .row-add input { width: 84px; }
+  .people { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .people th { text-align: left; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase;
+               letter-spacing: .04em; padding: 0 10px 10px; }
+  .people td { padding: 12px 10px; border-top: 1px solid var(--border); vertical-align: middle; }
+  .people td.num { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .people .who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .people .who span { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+  .people .zero { color: var(--error); }
+  .row-add { display: flex; gap: 6px; justify-content: flex-end; }
+  .row-add .btn { padding: 8px 12px; }
+  #msg { min-height: 20px; font-size: 13.5px; margin-top: 10px; }
+  @media (max-width: 640px) {
+    .people thead { display: none; }
+    .people tr { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 14px; padding: 12px 0;
+                 border-top: 1px solid var(--border); }
+    .people td { border: 0; padding: 0; }
+    .people td.who-cell { grid-column: 1 / -1; }
+    .people td.num::before { content: attr(data-label) " "; color: var(--muted); font-weight: 600; }
+    .row-add { grid-column: 1 / -1; justify-content: flex-start; margin-top: 6px; }
+  }
+</style>
+</head>
+<body>
+<!--NAV-->
+<div class="page">
+  <div class="page-head">
+    <h1>Reel credits</h1>
+    <p>Everyone starts with <b id="free">2</b> free reels. A reel takes one credit when it starts and
+      gets it back if the render fails. Admins aren't charged.</p>
+  </div>
+
+  <div class="card" style="margin-bottom:20px">
+    <h2>Give credits</h2>
+    <form class="give" id="give">
+      <input type="email" id="give-email" placeholder="name@example.com" required aria-label="Email"/>
+      <input type="number" id="give-n" value="5" min="-1000" max="1000" step="1" required aria-label="Credits"/>
+      <button class="btn btn-primary" type="submit">Add credits</button>
+    </form>
+    <p class="muted" style="font-size:13px;margin:8px 0 0">Works before they sign in, too. A negative number takes credits away.</p>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>People <span class="muted" id="people-count" style="font-weight:600"></span></h2>
+    <table class="people">
+      <thead><tr><th>Person</th><th>Left</th><th>Used</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const msg = (text, ok = true) => {
+  const el = document.getElementById('msg');
+  el.textContent = text; el.style.color = ok ? 'var(--success)' : 'var(--error)';
+};
+
+async function give(email, n) {
+  const r = await fetch('/api/admin/credits', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                               body: JSON.stringify({email, add: n})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { msg(d.detail || 'Could not update credits', false); return; }
+  msg(`${d.email} now has ${d.left} ${d.left === 1 ? 'reel' : 'reels'} left.`);
+  load();
+}
+
+async function load() {
+  const r = await fetch('/api/admin/users');
+  const d = await r.json();
+  if (!r.ok) { document.getElementById('rows').innerHTML = `<tr><td colspan="4" class="err">${esc(d.detail)}</td></tr>`; return; }
+  document.getElementById('free').textContent = d.free_reels;
+  document.getElementById('people-count').textContent = `· ${d.people.length}`;
+  const rows = d.people.map(p => `<tr>
+    <td class="who-cell"><div class="who"><b>${esc(p.name || p.email)}</b>${p.name ? `<span>${esc(p.email)}</span>` : ''}</div></td>
+    <td class="num ${p.left === 0 ? 'zero' : ''}" data-label="Left">${p.left}</td>
+    <td class="num" data-label="Used">${p.used}</td>
+    <td><div class="row-add"><input type="number" value="5" min="-1000" max="1000" step="1" aria-label="Credits for ${esc(p.email)}"/>
+      <button class="btn" data-email="${esc(p.email)}">Add</button></div></td>
+  </tr>`).join('');
+  document.getElementById('rows').innerHTML = rows || '<tr><td colspan="4" class="muted">Nobody has signed in yet.</td></tr>';
+}
+
+document.getElementById('rows').addEventListener('click', e => {
+  const b = e.target.closest('button[data-email]');
+  if (b) give(b.dataset.email, parseInt(b.previousElementSibling.value, 10));
+});
+document.getElementById('give').addEventListener('submit', e => {
+  e.preventDefault();
+  give(document.getElementById('give-email').value.trim(), parseInt(document.getElementById('give-n').value, 10));
+});
+load();
+</script>
+</body>
+</html>"""
+
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_page(request: Request) -> HTMLResponse:
+    user = _require_user_page(request)
+    if not _credits.is_admin(str(user.get("email", ""))):
+        raise HTTPException(status_code=403, detail="Admins only")
+    return _app_page(ADMIN_HTML, "admin")
+
+
+@app.get("/api/admin/users")
+async def admin_users(request: Request) -> dict[str, Any]:
+    _require_admin(request)
+    people = [p for p in _credits.everyone(_ledger()) if not _credits.is_admin(p["email"])]
+    return {"free_reels": _credits.free_reels(), "people": people}
+
+
+class CreditGrant(BaseModel):
+    email: str
+    add: int
+
+
+@app.post("/api/admin/credits")
+async def admin_grant(request: Request, payload: CreditGrant) -> dict[str, Any]:
+    _require_admin(request)
+    email = payload.email.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 254:
+        raise HTTPException(status_code=400, detail="That doesn't look like an email address")
+    if payload.add == 0 or abs(payload.add) > 1000:
+        raise HTTPException(status_code=400, detail="Add between 1 and 1000 credits (or take some away)")
+    entry = _credits.grant(_ledger(), email, payload.add)
+    return {"email": email, "left": entry["left"], "used": entry["used"]}
 
 
 # ---------------------------------------------------------------------------
