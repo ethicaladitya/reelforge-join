@@ -229,6 +229,7 @@ class TripConfig(BaseModel):
     title: str = ""       # on-screen title over the opening shot ("" = Claude's, or none)
     labels: bool = True   # Claude's short place/moment labels on a few shots
     music_gen: str = "none"  # none | acestep | lyria: generate a track when no song is given
+    free_music: bool = False  # no song given: a free, credited Openverse track that fits the brief
 
     @field_validator("music_gen")
     @classmethod

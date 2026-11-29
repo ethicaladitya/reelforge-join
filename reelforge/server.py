@@ -2507,7 +2507,7 @@ async def library_page(request: Request) -> HTMLResponse:
 # ---------------------------------------------------------------------------
 
 _TRIP_STAGES = {"Discover media": 5, "Score shots": 12, "Claude picks shots": 35,
-                "Make music": 50, "Find the beat": 65}  # then "Render <n>s reel": 80
+                "Find free music": 45, "Make music": 50, "Find the beat": 65}  # then "Render <n>s reel": 80
 
 
 def _run_trip_thread(jid: str, dump: Path, output: Path, overrides: dict[str, Any],
@@ -2547,6 +2547,7 @@ def _run_trip_thread(jid: str, dump: Path, output: Path, overrides: dict[str, An
                       "duration": round(r.duration, 1), "shots": r.shot_count}
                      for r in result.reels],
             caption=result.caption_path.read_text() if result.caption_path else "",
+            music_credit=result.music_credit,
         )
     except ReelForgeError as exc:
         _update_job(jid, status="error", error=str(exc), finished_at=time.time())
@@ -2566,7 +2567,8 @@ async def trip_page(request: Request) -> HTMLResponse:
 
     labels = {"acestep": "Generate a track for the trip (ACE-Step, free)",
               "lyria": "Generate a track for the trip (Google Lyria)"}
-    options = [(e, labels[e]) for e in available_engines()]
+    options = [("free", "Free music that fits the trip (credited in the caption)")]
+    options += [(e, labels[e]) for e in available_engines()]
     options += [("none", "No music: add a song in Instagram"), ("song", "Use my own song")]
     html = (UI_DIR / "trip.html").read_text().replace(
         "<!--MUSIC_OPTIONS-->", "".join(f'<option value="{v}">{t}</option>' for v, t in options), 1)
@@ -2610,6 +2612,7 @@ class TripPayload(BaseModel):
     lengths: list[float] = [30.0]
     music: str | None = None  # a song uploaded through /api/upload/music
     music_gen: str = "none"   # none | acestep | lyria
+    free_music: bool = False  # a free, credited Openverse track when no song is uploaded
     style: str = "travel"
     fit: str = "crop"
     cut: float = 1.6
@@ -2630,7 +2633,8 @@ async def start_trip(request: Request, payload: TripPayload) -> dict[str, str]:
     if not 1 <= len(payload.lengths) <= 3 or not all(5 <= n <= 90 for n in payload.lengths):
         raise HTTPException(status_code=400, detail="Pick one to three lengths of 5-90 seconds")
     trip_cfg = {"lengths": payload.lengths, "cut": payload.cut, "title": payload.title,
-                "ai": payload.ai, "music_gen": payload.music_gen}
+                "ai": payload.ai, "music_gen": payload.music_gen,
+                "free_music": payload.free_music and not payload.music}
     try:
         TripConfig.model_validate(trip_cfg)
     except ValueError as exc:

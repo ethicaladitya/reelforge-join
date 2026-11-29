@@ -115,7 +115,7 @@
         <label class="name" for="music-mode">Music</label>
         <select id="music-mode"><!--MUSIC_OPTIONS--></select>
         <div id="song-row"><input id="song" type="file" accept="audio/*"></div>
-        <span class="hint">Every reel also comes as a no-music copy, so you can pick a song inside Instagram instead.</span>
+        <span class="hint">Free music comes from Openverse (CC0 and CC BY tracks, no cost); the credit line is added to your caption. Every reel also comes as a no-music copy, so you can pick a song inside Instagram instead.</span>
       </div>
       <div class="row">
         <label class="name" for="pace">Pace</label>
@@ -242,6 +242,7 @@ $('go').addEventListener('click', async () => {
     body: JSON.stringify({
       session_id: sessionId, lengths, music,
       music_gen: ['acestep', 'lyria'].includes(mode) ? mode : 'none',
+      free_music: mode === 'free',
       cut: +$('pace').value, style: $('style').value, fit: $('fit').value,
       title: $('title').value.trim(), ai: $('ai').checked,
       label: $('title').value.trim() || 'Trip reel',

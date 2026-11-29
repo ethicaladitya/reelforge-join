@@ -197,6 +197,9 @@ def render(
 @click.option("--music-gen", type=click.Choice(MUSIC_ENGINES), default=None,
               help="Generate a soundtrack that fits the trip: acestep (local, free) or "
                    "lyria (Gemini API, needs GEMINI_API_KEY).")
+@click.option("--free-music", is_flag=True, default=False,
+              help="Without --music: cut to a free CC0/CC BY track from Openverse that fits the "
+                   "trip (no key; the credit goes in the caption).")
 @click.option("--output", "-o", type=click.Path(path_type=Path),
               default=Path("output/trip_reel.mp4"), show_default=True, help="Output video path.")
 @click.option("--length", "-l", "lengths", type=float, multiple=True,
@@ -213,7 +216,7 @@ def render(
 @click.option("--config", "-c", type=click.Path(path_type=Path), default=None,
               help="Path to a YAML config file.")
 @click.option("--verbose", "-v", is_flag=True, default=False, help="Show verbose FFmpeg output.")
-def trip(dump: Path, music: Path | None, music_gen: str | None, output: Path,
+def trip(dump: Path, music: Path | None, music_gen: str | None, free_music: bool, output: Path,
          lengths: tuple[float, ...], cut: float | None, title: str | None, ai: bool | None,
          style: str, fit: str | None, config: Path | None, verbose: bool) -> None:
     """Turn a folder of trip photos and clips into beat-synced reels.
@@ -221,7 +224,7 @@ def trip(dump: Path, music: Path | None, music_gen: str | None, output: Path,
     \b
     Examples:
       reelforge trip ~/Pictures/goa-2026 --music music/song.mp3
-      reelforge trip ~/Pictures/goa-2026 --music-gen acestep -l 15 -l 30 -l 60
+      reelforge trip ~/Pictures/goa-2026 --free-music -l 15 -l 30 -l 60
       reelforge trip ~/Pictures/goa-2026 -m song.mp3 --cut 0.8 --title "Goa, October"
     """
     from .trip import run_trip
@@ -238,6 +241,8 @@ def trip(dump: Path, music: Path | None, music_gen: str | None, output: Path,
             cfg.trip.cut = cut
         if music_gen:
             cfg.trip.music_gen = music_gen
+        if free_music:
+            cfg.trip.free_music = True
         if title is not None:
             cfg.trip.title = title
         if ai is not None:

@@ -227,3 +227,49 @@ def test_contact_sheets_hold_twelve_numbered_shots(tmp_path: Path) -> None:
                   preview=tmp_path / "p.jpg") for i in range(13)]
     sheets = contact_sheets(shots, tmp_path)
     assert len(sheets) == 2 and Image.open(sheets[0]).size == (1280, 960)
+
+
+def test_free_music_query_comes_from_the_brief() -> None:
+    from reelforge.trip import free_music_query
+
+    assert free_music_query("Upbeat acoustic folk, ukulele and claps, warm") == "upbeat acoustic folk"
+    assert free_music_query("") == "upbeat travel"
+
+
+@pytest.mark.ffmpeg
+def test_trip_free_music_is_used_and_credited(tmp_path: Path,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    from reelforge import trip as trip_mod
+    from reelforge.free_music import FreeTrack
+
+    dump = tmp_path / "dump"
+    dump.mkdir()
+    rng = np.random.default_rng(3)
+    for i in range(3):
+        Image.fromarray(rng.integers(0, 80, (600, 800, 3), dtype=np.uint8) + i * 80).save(
+            dump / f"photo{i}.jpg")
+    song = tmp_path / "free.wav"
+    _write_wav(song, _click_track(120, 0.1, 12))
+    asked: dict[str, object] = {}
+
+    def fake_find(mood: str, seconds: float, out_dir: Path) -> FreeTrack:
+        asked.update(mood=mood, seconds=seconds)
+        return FreeTrack(path=song, title="Sunny", creator="Ann", license="by",
+                         attribution='"Sunny" by Ann is licensed under CC BY 4.0.',
+                         landing_url="")
+
+    monkeypatch.setattr(trip_mod, "find_track", fake_find)
+    cfg = load_config(style="travel")
+    cfg.output.preset = "ultrafast"
+    cfg.trip.lengths = [3]
+    cfg.trip.cut = 1.0
+    cfg.trip.ai = False
+    cfg.trip.free_music = True
+
+    result = run_trip(cfg, dump, tmp_path / "reel.mp4")
+
+    assert asked == {"mood": "upbeat travel", "seconds": 5}
+    assert probe(result.reels[0].path).audio is not None
+    assert result.music_credit.startswith('"Sunny" by Ann')
+    assert result.caption_path is not None
+    assert "licensed under CC BY" in result.caption_path.read_text()
