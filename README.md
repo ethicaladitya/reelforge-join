@@ -214,7 +214,7 @@ in the app: upload the no-music copy and pick a song there (the caption file sug
 
 | Engine | Cost | Setup |
 |---|---|---|
-| `acestep` | Free, runs on this Mac | `git clone https://github.com/ace-step/ACE-Step-1.5 ~/dev/vendor/ACE-Step-1.5 && cd ~/dev/vendor/ACE-Step-1.5 && uv sync`. First run downloads ~10 GB of models (keep 20 GB free). Set `ACESTEP_DIR` if it lives elsewhere. **Untested end to end:** on a 16 GB Mac macOS killed it for memory with the language model loaded, so with 16 GB or less it now runs the music model alone, and that mode hasn't been run yet. |
+| `acestep` | Free, runs on this Mac | `git clone https://github.com/ace-step/ACE-Step-1.5 ~/dev/.system/vendor/ACE-Step-1.5 && cd ~/dev/.system/vendor/ACE-Step-1.5 && uv sync`. First run downloads ~10 GB of models (keep 20 GB free). Set `ACESTEP_DIR` if it lives elsewhere. **Untested end to end:** on a 16 GB Mac macOS killed it for memory with the language model loaded, so with 16 GB or less it now runs the music model alone, and that mode hasn't been run yet. |
 | `lyria` | About $0.04–0.08 per track | `GEMINI_API_KEY=...` in `.env` (Google AI Studio). Output carries Google's SynthID watermark. |
 
 The track is instrumental, at the tempo and mood from Claude's brief, and saved next to the

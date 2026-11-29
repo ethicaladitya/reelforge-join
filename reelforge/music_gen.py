@@ -22,7 +22,7 @@ DEFAULT_PROMPT = ("upbeat cinematic travel instrumental, warm acoustic guitar, l
 DEFAULT_BPM = 110
 
 _LYRIA_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-_ACESTEP_DIR = Path(os.environ.get("ACESTEP_DIR", "~/dev/vendor/ACE-Step-1.5")).expanduser()
+_ACESTEP_DIR = Path(os.environ.get("ACESTEP_DIR", "~/dev/.system/vendor/ACE-Step-1.5")).expanduser()
 _RUNNER = Path(__file__).with_name("acestep_runner.py")
 
 
