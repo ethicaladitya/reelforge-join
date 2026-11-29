@@ -95,6 +95,12 @@ def ui_cmd(host: str, port: int, open_browser: bool) -> None:
               help="Style preset from config/styles.yaml (default: classic).")
 @click.option("--fit", type=click.Choice(["pad", "crop", "blur"]), default=None,
               help="How landscape clips fill the vertical frame: black bars, crop, or blurred fill.")
+@click.option("--captions/--no-captions", default=None,
+              help="Burn in word-by-word captions (default: on, from config).")
+@click.option("--end-card/--no-end-card", "end_card", default=None,
+              help="Add the closing follow card (default: on, from config).")
+@click.option("--auto-music/--no-auto-music", "auto_music", default=None,
+              help="Without --music, put a library or generated bed under the reel (default: on).")
 @click.option("--verbose", "-v", is_flag=True, default=False, help="Show verbose FFmpeg output.")
 def render(
     config: Path | None,
@@ -103,6 +109,9 @@ def render(
     music: Path | None,
     style: str | None,
     fit: str | None,
+    captions: bool | None,
+    end_card: bool | None,
+    auto_music: bool | None,
     verbose: bool,
 ) -> None:
     """Render a reel from the command line.
@@ -114,6 +123,7 @@ def render(
       reelforge render --input clips/ --output output/reel.mp4
       reelforge render --music music/song.mp3 --verbose
       reelforge render --style kinetic --fit crop
+      reelforge render --no-captions --no-end-card
     """
     log = get_logger("reelforge", verbose=verbose)
 
@@ -136,6 +146,12 @@ def render(
         cfg = load_config(config, style)
         if fit:
             cfg.output.fit = fit
+        if captions is not None:
+            cfg.captions.enabled = captions
+        if end_card is not None:
+            cfg.brand.end_card.enabled = end_card
+        if auto_music is not None:
+            cfg.music.enabled = auto_music
     except Exception as exc:
         console.print(f"[bold red]Config error:[/bold red] {exc}")
         sys.exit(1)

@@ -12,6 +12,8 @@ from pydantic import BaseModel, Field, field_validator
 # Sub-models
 # ---------------------------------------------------------------------------
 
+MUSIC_ENGINES = ("none", "acestep", "lyria")
+
 
 class FontConfig(BaseModel):
     family: str = "Montserrat-Bold"
@@ -56,12 +58,26 @@ class CaptionConfig(BaseModel):
 
 
 class MusicConfig(BaseModel):
-    enabled: bool = False
-    path: str | None = None
-    volume: float = 0.05
-    duck_volume: float = 0.02
-    fade_in: float = 1.0
-    fade_out: float = 2.0
+    enabled: bool = True     # a bed under every reel: your song, else the library, else generated
+    path: str | None = None  # a specific song (the upload, or --music)
+    library: str = "assets/music"  # drop royalty-free tracks here; one is picked per reel
+    generate: str = "lyria"  # none | acestep | lyria: make a bed when there's no song or library
+    prompt: str = (
+        "minimal modern instrumental bed for a spoken social video, soft muted drums, warm keys, "
+        "round subtle bass, steady and unobtrusive, no lead melody"
+    )
+    bpm: int = 92
+    level: float = -24.0     # music loudness in LUFS before ducking (voice sits at audio.loudness_target)
+    duck_db: float = 10.0    # how far the music dips while someone speaks
+    fade_in: float = 0.5
+    fade_out: float = 1.5
+
+    @field_validator("generate")
+    @classmethod
+    def validate_generate(cls, v: str) -> str:
+        if v not in MUSIC_ENGINES:
+            raise ValueError(f"music.generate must be one of {MUSIC_ENGINES}")
+        return v
 
 
 class ZoomConfig(BaseModel):
@@ -73,14 +89,15 @@ class ZoomConfig(BaseModel):
 
 
 class LookConfig(BaseModel):
-    grade: str = "none"    # none | warm | cream | punchy | cool | mono
+    grade: str = "none"    # none | clean | warm | cream | punchy | cool | mono
     vignette: bool = False
     grain: int = 0         # film grain strength, 0–20
+    sharpen: float = 0.0   # 0–1.5; a little survives Instagram's re-encode better
 
     @field_validator("grade")
     @classmethod
     def validate_grade(cls, v: str) -> str:
-        allowed = {"none", "warm", "cream", "punchy", "cool", "mono"}
+        allowed = {"none", "clean", "warm", "cream", "punchy", "cool", "mono"}
         if v not in allowed:
             raise ValueError(f"look.grade must be one of {allowed}")
         return v
@@ -104,6 +121,9 @@ class SilenceConfig(BaseModel):
     threshold_db: float = -40.0
     min_silence_ms: int = 300
     pad_ms: int = 80
+    cut_pauses: bool = False  # also cut pauses inside a clip (jump cuts)
+    max_pause_ms: int = 450   # pauses longer than this are cut down
+    pause_pad_ms: int = 120   # breathing room kept either side of a cut pause
 
 
 class WatermarkConfig(BaseModel):
@@ -133,6 +153,11 @@ class OutputConfig(BaseModel):
     pixel_format: str = "yuv420p"
     audio_codec: str = "aac"
     audio_bitrate: str = "192k"
+    audio_rate: int = 48000
+    profile: str = "high"
+    level: str = "4.2"
+    maxrate: str = "12M"     # caps bitrate spikes; Instagram/TikTok/Shorts re-encode above this anyway
+    bufsize: str = "24M"
     fit: str = "crop"  # pad | crop | blur — how non-vertical clips fill the 9:16 frame
 
     @field_validator("fit")
@@ -168,8 +193,6 @@ class ClipsConfig(BaseModel):
     sort: str = "alphabetical"
     extensions: list[str] = Field(default_factory=lambda: [".mp4", ".mov", ".webm", ".mkv"])
 
-
-MUSIC_ENGINES = ("none", "acestep", "lyria")
 
 
 class TripConfig(BaseModel):

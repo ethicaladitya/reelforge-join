@@ -31,3 +31,7 @@ output/
 .env
 .pids/
 .logs/
+
+# Music library tracks stay local (licences vary); keep the README
+assets/music/*
+!assets/music/README.md

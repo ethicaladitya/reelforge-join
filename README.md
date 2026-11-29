@@ -8,17 +8,19 @@
 
 You drop a folder of short clips (e.g. from Gemini or any AI video tool) and ReelForge automatically:
 
-- Sorts and concatenates them
-- Trims dead air between clips
-- Normalizes loudness (EBU R128)
-- Transcribes speech with [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-- Burns animated, word-highlighted captions (Alex Hormozi style)
-- Applies cinematic punch-in zooms
-- Adds configurable transitions (fade, dissolve, dip to black)
-- Overlays your watermark and logo
-- Mixes optional background music with auto-ducking
-- Renders a branded end card
-- Outputs H.264 1080×1920 @ 30fps — ready for Instagram, TikTok, and YouTube Shorts
+- Sorts and joins them with hard cuts (or a transition, per style)
+- Trims dead air at clip edges and jump-cuts long pauses inside clips, punching in on every
+  other cut so the jumps read as edits
+- Tone-maps iPhone/Pixel HDR clips, fills the 9:16 frame, applies a clean grade and light sharpening
+- Cleans up the voice (rumble cut, denoise, EQ, compression, de-ess)
+- Transcribes speech with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and burns
+  animated, word-highlighted captions (optional)
+- Puts a music bed under the reel (your song, a track from `assets/music/`, or one generated
+  with Lyria), ducked under the voice
+- Masters the mix to -14 LUFS / -1 dBTP
+- Ends on a branded card over the blurred last frame (optional)
+- Exports H.264 High, 1080×1920 @ 30 fps, bt709, AAC 48 kHz, faststart: ready for Instagram,
+  TikTok and YouTube Shorts
 
 ---
 
@@ -31,10 +33,11 @@ reelforge/
 ├── pipeline.py         ← Main orchestration pipeline
 ├── clip_discovery.py   ← Discover & sort input clips
 ├── ffmpeg_utils.py     ← FFmpeg probe, run, filter helpers
-├── silence.py          ← Silence detection & trim points
+├── silence.py          ← Silence detection, edge trims & jump cuts
 ├── transcriber.py      ← faster-whisper speech-to-text
 ├── captions.py         ← ASS subtitle file generator
-├── audio_processor.py  ← Loudness normalization & music ducking
+├── audio_processor.py  ← Voice cleanup, music ducking, loudness master
+├── music_bed.py        ← Picks the music bed: your song, library, or generated
 ├── transitions.py      ← xfade & acrossfade filter builders
 ├── zoom.py             ← zoompan cinematic zoom filter
 ├── watermark.py        ← Watermark & logo overlay filters
@@ -46,24 +49,24 @@ Pipeline stages (in order):
 ```
 Discover clips
     ↓
-Probe & silence trim
+Probe & trim silence (edge trims, pauses to cut; music generation starts in the background)
     ↓
-Transcribe (faster-whisper)
+Cut & grade clips (HDR tone map, fill, grade, jump cuts + punch-ins, voice cleanup)
     ↓
-Normalize audio (EBU R128)
+Transcribe audio (faster-whisper, on the cut clips)      ← skipped with captions off
     ↓
-Render end card
+Render end card                                          ← skipped with the end card off
     ↓
-Concatenate + transitions + zoom
+Write captions (ASS)                                     ← skipped with captions off
     ↓
-Burn ASS captions
+Composite & export (cuts or transitions, drift, captions, watermark/logo: one encode)
     ↓
-Apply watermark / logo
-    ↓
-Mix background music (with ducking)
+Mix music & master (ducked bed, two-pass loudnorm to -14 LUFS, faststart)
     ↓
 output/final_reel.mp4
 ```
+
+Between stages the clips are near-lossless with PCM audio, so the export is the only lossy encode.
 
 ---
 
@@ -129,6 +132,9 @@ Options:
   -m, --music PATH    Optional background music file.
   -s, --style NAME    classic | premium | editorial | kinetic | clean
   --fit MODE          crop | blur | pad — how landscape clips fill 9:16
+  --captions / --no-captions          Burn in captions (default: on)
+  --end-card / --no-end-card          Add the closing follow card (default: on)
+  --auto-music / --no-auto-music      Without --music, use a library or generated bed (default: on)
   -v, --verbose       Show verbose FFmpeg output.
   -V, --version       Show the version and exit.
   -h, --help          Show this message and exit.
@@ -149,6 +155,9 @@ reelforge --input clips/ --output output/reel_v2.mp4
 # With background music
 reelforge --music music/lofi_beat.mp3
 
+# No captions, no end card
+reelforge render --no-captions --no-end-card
+
 # Verbose FFmpeg output for debugging
 reelforge --verbose
 
@@ -163,13 +172,13 @@ Anything in your own config (or the web UI) still overrides the preset.
 
 | Style | Feel | Captions | Picture | Cuts |
 |---|---|---|---|---|
-| `classic` | Your original look | Bold white, yellow keywords | As shot | Fade |
+| `classic` | The default | Bold white, yellow keywords | Clean grade, light sharpening | Hard cuts, punch-in on every other cut |
 | `premium` | Calm, old-money | Light Avenir, gold numbers, soft fade-in | Warm grade, vignette, grain | Slow dissolve |
 | `editorial` | Magazine | Georgia serif, cream | Cream film grade, vignette, grain | Dip to black |
 | `kinetic` | Loud, fast | Huge uppercase Impact, 2 words, pop-in | Punchy contrast, punch-in on every other clip | Hard cuts |
 | `clean` | Phone-native | Helvetica Neue on a dark translucent card | Cool neutral grade | Quick fade |
 
-All styles except `classic` also clean up the voice (rumble cut, light denoise, EQ, compression,
+Every style cleans up the voice (rumble cut, light denoise, EQ, compression,
 de-ess; the 25 ms the chain adds is trimmed back so lip sync holds) and highlight any word with a
 digit in it. Captions are always kept out of the areas Instagram's UI covers.
 
@@ -256,19 +265,30 @@ captions:
       - Backup
 
 music:
-  enabled: false
-  path: null
-  volume: 0.05
-  duck_volume: 0.02
+  enabled: true          # a bed under every reel, ducked under the voice
+  path: null             # a specific song (--music, or the web UI upload)
+  library: "assets/music" # royalty-free tracks you drop here; one is picked per reel
+  generate: lyria        # none | acestep | lyria: used when there's no song or library track
+  level: -24.0           # music LUFS before ducking
+  duck_db: 10.0          # how far it dips while someone speaks
 
 zoom:
   enabled: true
-  scale: 1.05
-  interval: 4.0
+  scale: 1.04
+  punch_in: 1.07         # every other cut punches in by this much
 
 transitions:
-  type: "fade"           # none | fade | dissolve | dip_to_black
+  type: "none"           # none (hard cuts) | fade | dissolve | dip_to_black | flash
   duration: 0.25
+
+silence:
+  cut_pauses: true       # jump-cut pauses inside clips
+  max_pause_ms: 450      # longer pauses get cut down…
+  pause_pad_ms: 120      # …to this much either side
+
+look:
+  grade: clean           # none | clean | warm | cream | punchy | cool | mono
+  sharpen: 0.4
 
 watermark:
   enabled: true

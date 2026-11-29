@@ -28,53 +28,56 @@ def normalize_audio(input_path: Path, output_path: Path, cfg: AudioConfig) -> No
     )
 
 
-def build_music_filter(
-    speech_duration: float,
-    music_path: Path,
-    speech_intervals: list[tuple[float, float]],
-    music_cfg: MusicConfig,
-) -> str:
-    """Build an FFmpeg audio filter that mixes music with ducking during speech.
+def build_mix_graph(total_duration: float, music_cfg: MusicConfig, with_music: bool) -> str:
+    """Filter graph that mixes the voice track with a ducked music bed, ending in ``[mix]``.
 
-    Returns the filter_complex string for use with two inputs:
-        [0:a] = speech/video audio
-        [1:a] = background music
+    Inputs: ``[0:a]`` the voice (the edited reel's own audio), ``[1:a]`` the music, already
+    looped long enough (``-stream_loop -1``). The music is levelled to ``music_cfg.level`` LUFS,
+    faded, and dipped by about ``duck_db`` whenever the voice is active, using the voice itself
+    as the sidechain key. That needs no transcript, so it works with captions off, and it
+    glides instead of switching.
     """
-    vol = music_cfg.volume
-    duck = music_cfg.duck_volume
-    fade_in = music_cfg.fade_in
-    fade_out = music_cfg.fade_out
-
-    # Loop and trim music to match speech duration
-    music_chain = (
-        f"[1:a]"
-        f"aloop=loop=-1:size=2e+09,"
-        f"atrim=0:{speech_duration:.3f},"
-        f"afade=t=in:st=0:d={fade_in},"
-        f"afade=t=out:st={max(0, speech_duration - fade_out):.3f}:d={fade_out}"
-        f"[music_raw];"
+    voice = "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    if not with_music:
+        return f"{voice}[mix]"
+    t = max(total_duration, 0.1)
+    fade_out = min(music_cfg.fade_out, t / 2)
+    fade_in = min(music_cfg.fade_in, t / 2)
+    # Speech at -14 LUFS keys the detector roughly 14 dB over a -30 dBFS threshold, so this
+    # ratio gives about duck_db of gain reduction while someone talks.
+    over = 14.0
+    duck = min(max(music_cfg.duck_db, 1.0), over - 1.0)
+    ratio = min(max(over / (over - duck), 1.2), 20.0)
+    return (
+        f"{voice},asplit=2[voice][key];"
+        f"[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"atrim=0:{t:.3f},asetpts=PTS-STARTPTS,"
+        f"loudnorm=I={music_cfg.level}:TP=-3:LRA=11,aresample=48000,"
+        f"afade=t=in:st=0:d={fade_in:.2f},"
+        f"afade=t=out:st={max(0.0, t - fade_out):.3f}:d={fade_out:.2f}[bed];"
+        f"[bed][key]sidechaincompress=threshold=0.0316:ratio={ratio:.2f}:"
+        f"attack=25:release=500:knee=4[ducked];"
+        f"[voice][ducked]amix=inputs=2:normalize=0:duration=first:dropout_transition=0[mix]"
     )
 
-    # Build volume automation using the asendcmd + volume approach via
-    # aeval + sidechaincompress or simple volume filter with enable expressions.
-    # We use volume filter with timeline editing (enable) for simplicity.
-    enable_parts: list[str] = []
-    for start, end in speech_intervals:
-        enable_parts.append(f"between(t,{start:.3f},{end:.3f})")
 
-    enable_expr = "+".join(enable_parts) if enable_parts else "0"
+def master_filter(cfg: AudioConfig, measured: dict[str, float] | None = None) -> str:
+    """Final loudness master on ``[mix]``, ending in ``[aout]``.
 
-    duck_chain = (
-        f"[music_raw]"
-        f"volume={duck}:enable='{enable_expr}',"
-        f"volume={vol}:enable='not({enable_expr})'"
-        f"[music_ducked];"
+    Without *measured* it is the measuring pass (prints JSON stats); with the stats of that
+    pass it applies a linear gain to land on ``cfg.loudness_target`` at ``cfg.true_peak``.
+    """
+    base = f"loudnorm=I={cfg.loudness_target}:TP={cfg.true_peak}:LRA={cfg.lra}"
+    if measured is None:
+        return f"[mix]{base}:print_format=json[aout]"
+    m = measured
+    if m["input_i"] == float("-inf"):  # a silent reel: nothing to level
+        return "[mix]anull[aout]"
+    return (
+        f"[mix]{base}:measured_I={m['input_i']:.2f}:measured_TP={m['input_tp']:.2f}:"
+        f"measured_LRA={m['input_lra']:.2f}:measured_thresh={m['input_thresh']:.2f}:"
+        f"offset={m['target_offset']:.2f}:linear=true:print_format=none,aresample=48000[aout]"
     )
-
-    # Mix with speech audio
-    mix_chain = "[0:a][music_ducked]amix=inputs=2:duration=first:dropout_transition=0[aout]"
-
-    return music_chain + duck_chain + mix_chain
 
 
 VOICE_CLEANUP_FILTER = (

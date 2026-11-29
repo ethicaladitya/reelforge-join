@@ -6,6 +6,11 @@ from .config import LookConfig
 
 _GRADES = {
     "none": "",
+    # Clean pro: a gentle S-curve for depth, a little colour, a hair of warmth on skin.
+    "clean": (
+        "curves=all='0/0 0.25/0.235 0.5/0.5 0.75/0.765 1/1',"
+        "colorbalance=rm=.012:bm=-.012,eq=saturation=1.08"
+    ),
     # Gentle warmth: a touch of red in, blue out.
     "warm": "colorbalance=rs=.04:bs=-.04:rm=.03:bm=-.03,eq=saturation=1.05",
     # Cream editorial: lifted blacks, softened whites, warm mids, calmer blues.
@@ -25,6 +30,8 @@ _GRADES = {
 def build_look_filter(cfg: LookConfig) -> str:
     """Return a comma-joined filter chain (empty string when the look is off)."""
     parts = [_GRADES[cfg.grade]]
+    if cfg.sharpen > 0:
+        parts.append(f"unsharp=5:5:{min(cfg.sharpen, 1.5):.2f}:5:5:0")
     if cfg.vignette:
         parts.append("vignette=PI/5")
     if cfg.grain > 0:

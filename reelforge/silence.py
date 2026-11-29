@@ -89,3 +89,54 @@ def compute_trim_points(path: Path, cfg: SilenceConfig, total_duration: float) -
         )
 
     return TrimPoints(start=trim_start, end=trim_end)
+
+
+def keep_segments(
+    intervals: list[SilenceInterval], cfg: SilenceConfig, total_duration: float
+) -> list[tuple[float, float]]:
+    """The (start, end) stretches of a clip to keep, in source seconds.
+
+    Leading and trailing silence is trimmed to ``pad_ms``. With ``cut_pauses``, any pause
+    inside the clip longer than ``max_pause_ms`` is cut down to ``pause_pad_ms`` either side,
+    which turns the clip into a run of jump cuts.
+    """
+    if not cfg.trim_enabled:
+        return [(0.0, total_duration)]
+    pad = cfg.pad_ms / 1000.0
+    start, end = 0.0, total_duration
+    if intervals and intervals[0].start < 0.05:
+        start = max(0.0, intervals[0].end - pad)
+    if intervals and abs(intervals[-1].end - total_duration) < 0.2:
+        end = min(total_duration, intervals[-1].start + pad)
+    if end - start < 0.1:  # all silence (or a click): keep the clip rather than drop it
+        return [(0.0, total_duration)]
+
+    segments = [(start, end)]
+    if cfg.cut_pauses:
+        keep = cfg.pause_pad_ms / 1000.0
+        longest = cfg.max_pause_ms / 1000.0
+        segments = []
+        cur = start
+        for iv in intervals:
+            if iv.start <= start + 0.01 or iv.end >= end - 0.01 or iv.duration <= longest:
+                continue
+            cut_from, cut_to = iv.start + keep, iv.end - keep
+            if cut_to - cut_from < 0.1 or cut_from <= cur:
+                continue
+            segments.append((cur, cut_from))
+            cur = cut_to
+        segments.append((cur, end))
+    return [(round(a, 3), round(b, 3)) for a, b in segments]
+
+
+def compute_keep_segments(
+    path: Path, cfg: SilenceConfig, total_duration: float
+) -> list[tuple[float, float]]:
+    """Run silencedetect on *path* and return the stretches to keep (see keep_segments)."""
+    if not cfg.trim_enabled:
+        return [(0.0, total_duration)]
+    segments = keep_segments(detect_silence(path, cfg), cfg, total_duration)
+    kept = sum(b - a for a, b in segments)
+    log.debug("Trim %s: kept %.2fs of %.2fs in %d cut(s)", path.name, kept, total_duration,
+              len(segments))
+    return segments

@@ -91,15 +91,15 @@ class ProgressLogger(logging.Handler):
                 _jobs[self._jid]["log"].append(msg)
 
 
-_STAGES = [
-    ("Discover clips", 5),
-    ("Probe & trim silence", 10),
-    ("Transcribe audio", 30),
-    ("Normalize audio", 50),
-    ("Render end card", 58),
-    ("Concatenate & composite", 70),
-    ("Burn captions", 83),
-    ("Mix music & finalize", 93),
+_STAGES = [  # labels match the StepLogger steps in pipeline.py
+    ("Discover clips", 3),
+    ("Probe & trim silence", 6),
+    ("Cut & grade clips", 10),
+    ("Transcribe audio", 38),
+    ("Render end card", 48),
+    ("Write captions", 52),
+    ("Composite & export", 55),
+    ("Mix music & master", 94),
 ]
 
 _STAGE_PROGRESS = {name: pct for name, pct in _STAGES}
@@ -166,6 +166,7 @@ def _run_pipeline_thread(
             progress=100,
             stage="Complete",
             output=str(result.output_path),
+            music=result.music,
             finished_at=time.time(),
         )
 
@@ -719,6 +720,16 @@ fetch('/api/me').then(r=>r.json()).then(u=>{
         <input type="checkbox" id="s-endcard" checked/>
       </div>
 
+      <div class="setting-row" id="endcard-text-row">
+        <label>End Card Line</label>
+        <input type="text" id="s-endcard-text" placeholder="Follow for practical WordPress tips." maxlength="80"/>
+      </div>
+
+      <div class="setting-row toggle-row">
+        <label>Auto Music <span style="font-weight:400;color:var(--muted)">(when no song is uploaded)</span></label>
+        <input type="checkbox" id="s-music-auto" checked/>
+      </div>
+
       <div class="setting-row">
         <label>Highlight Color</label>
         <input type="text" id="s-highlight-color" value="#FFD400" placeholder="#FFD400"/>
@@ -798,6 +809,20 @@ let clips = [];       // {file, name, size, uploadedName}
 let musicFile = null;
 let currentJobId = null;
 let ws = null;
+
+// Options that only matter when their feature is on follow its toggle.
+function syncDependentOptions() {
+  const cap = document.getElementById('s-captions').checked;
+  for (const id of ['s-model', 's-highlight-color', 's-keywords']) {
+    const row = document.getElementById(id).closest('.setting-row');
+    row.style.opacity = cap ? '' : '0.45';
+    document.getElementById(id).disabled = !cap;
+  }
+  document.getElementById('endcard-text-row').style.display =
+    document.getElementById('s-endcard').checked ? '' : 'none';
+}
+document.getElementById('s-captions').addEventListener('change', syncDependentOptions);
+document.getElementById('s-endcard').addEventListener('change', syncDependentOptions);
 let sessionId = crypto.randomUUID(); // fresh session per page load
 let autoSort = false;
 
@@ -1055,6 +1080,8 @@ function buildConfigOverrides() {
   const zoom = document.getElementById('s-zoom').checked;
   const watermark = document.getElementById('s-watermark').checked;
   const endcard = document.getElementById('s-endcard').checked;
+  const endcardText = document.getElementById('s-endcard-text').value.trim();
+  const musicAuto = document.getElementById('s-music-auto').checked;
   const hlInput = document.getElementById('s-highlight-color');
   const keywords = document.getElementById('s-keywords').value
     .split(',').map(k => k.trim()).filter(Boolean);
@@ -1065,8 +1092,9 @@ function buildConfigOverrides() {
 
   const overrides = {
     style,
-    brand: { handle, end_card: { enabled: endcard } },
+    brand: { handle, end_card: endcardText ? { enabled: endcard, text: endcardText } : { enabled: endcard } },
     captions: { enabled: captions, model, highlight },
+    music: { enabled: musicAuto },
     zoom: { enabled: zoom },
     watermark: { enabled: watermark },
     output: { fit: document.getElementById('s-fit').value }
@@ -1443,6 +1471,21 @@ class RenderPayload(BaseModel):
     music: str | None = None
     config: dict[str, Any] = {}
     label: str = ""         # optional human label shown in library
+    # Shortcuts that win over the same keys in `config` (None = leave config as is).
+    captions: bool | None = None    # captions.enabled
+    end_card: bool | None = None    # brand.end_card.enabled
+    auto_music: bool | None = None  # music.enabled: library/generated bed when no song uploaded
+
+    def overrides(self) -> dict[str, Any]:
+        """`config` with the top-level shortcuts folded in."""
+        cfg = json.loads(json.dumps(self.config))  # deep copy
+        if self.captions is not None:
+            cfg.setdefault("captions", {})["enabled"] = self.captions
+        if self.end_card is not None:
+            cfg.setdefault("brand", {}).setdefault("end_card", {})["enabled"] = self.end_card
+        if self.auto_music is not None:
+            cfg.setdefault("music", {})["enabled"] = self.auto_music
+        return cfg
 
 
 @app.post("/api/render")
@@ -1491,7 +1534,7 @@ async def start_render(request: Request, payload: RenderPayload) -> dict[str, st
 
     thread = threading.Thread(
         target=_run_pipeline_thread,
-        args=(jid, staging_dir, output_path, payload.config, music_path, BASE_DIR),
+        args=(jid, staging_dir, output_path, payload.overrides(), music_path, BASE_DIR),
         daemon=True,
     )
     thread.start()

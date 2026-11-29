@@ -4,7 +4,7 @@ brand:
     enabled: true
     text: "Follow for practical WordPress tips."
     duration: 2.5
-    font_size: 54
+    font_size: 60
 
 captions:
   enabled: true
@@ -42,21 +42,25 @@ captions:
       - disappear
 
 music:
-  enabled: false
-  path: null
-  volume: 0.05
-  duck_volume: 0.02       # volume during speech
-  fade_in: 1.0
-  fade_out: 2.0
+  enabled: true           # a bed under every reel, ducked under the voice
+  path: null              # a specific song; the web UI upload and --music set this
+  library: "assets/music" # royalty-free tracks you drop here; one is picked per reel
+  generate: lyria         # none | acestep | lyria: make a bed when there's no song or library track
+  bpm: 92
+  level: -24.0            # music LUFS before ducking; the voice sits at audio.loudness_target
+  duck_db: 10.0           # how far the music dips while someone speaks
+  fade_in: 0.5
+  fade_out: 1.5
 
 zoom:
   enabled: true
-  scale: 1.05
-  interval: 4.0           # seconds between zoom pulses
-  duration: 2.0           # seconds per zoom
+  scale: 1.04             # slow drift across the reel
+  interval: 4.0
+  duration: 2.0
+  punch_in: 1.07          # every other cut (clip or jump cut) punches in by this much
 
 transitions:
-  type: "fade"            # none | fade | dissolve | dip_to_black
+  type: "none"            # none (hard cuts) | fade | dissolve | dip_to_black | flash
   duration: 0.25
 
 silence:
@@ -64,6 +68,9 @@ silence:
   threshold_db: -40       # dB level considered silence
   min_silence_ms: 300     # minimum silence duration to trim
   pad_ms: 80              # silence to leave at clip edges
+  cut_pauses: true        # jump-cut pauses inside clips too
+  max_pause_ms: 450       # pauses longer than this get cut down
+  pause_pad_ms: 120       # breathing room left either side of a cut
 
 watermark:
   enabled: true
@@ -90,12 +97,22 @@ output:
   pixel_format: "yuv420p"
   audio_codec: "aac"
   audio_bitrate: "192k"
+  audio_rate: 48000
+  profile: "high"         # H.264 High@4.2, bt709, +faststart: what Instagram, TikTok and Shorts expect
+  level: "4.2"
+  maxrate: "12M"
+  bufsize: "24M"
   fit: "crop"             # pad (black bars) | crop (fill, centre-crop) | blur (blurred fill)
 
 audio:
-  loudness_target: -14.0  # LUFS (EBU R128 / streaming standard)
+  loudness_target: -14.0  # LUFS, the final master (EBU R128 / social standard)
   true_peak: -1.0
   lra: 11.0
+  voice_cleanup: true     # de-rumble, denoise, EQ, compress and de-ess the voice
+
+look:
+  grade: clean            # none | clean | warm | cream | punchy | cool | mono
+  sharpen: 0.4
 
 clips:
   directory: "clips"
